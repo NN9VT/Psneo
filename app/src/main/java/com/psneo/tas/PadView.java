@@ -369,8 +369,8 @@ final class PadView extends View {
             else if (t.recording) status += " · REC " + t.logSize + "f";
         }
         p.setTextSize(36);
-        float wide = p.measureText(status); // không để chữ đè lên nút Cheat
-        text(c, status, 540, 95, wide > 660 ? 36 * 660 / wide : 36, GREEN);
+        float statusWidth = p.measureText(status); // không để chữ đè lên nút Cheat
+        text(c, status, 540, 95, statusWidth > 660 ? 36 * 660 / statusWidth : 36, GREEN);
         p.setColor(LINE);
         p.setStrokeWidth(3);
         c.drawLine(760, 145, 760, 238, p);
