@@ -12,7 +12,7 @@ import java.util.*;
 
 /** Toàn bộ giao diện, vẽ trên khung thiết kế rộng 1080; cuộn dọc được nếu màn hình thấp. */
 final class PadView extends View {
-    private static final int HEIGHT = 1890;
+    private static final int LIBRARY_TOP = 1875, ROWS_TOP = 1955, ROW = 112;
     private static final int BG = 0xFF0E1015, CARD = 0xFF171A22, LINE = 0xFF343946,
             TEXT = 0xFFE2E6EE, DIM = 0xFF8D98AC, ORANGE = 0xFFFF6A00, GREEN = 0xFF10C98F,
             SKY = 0xFF8ED4F5, RED = 0xFFE5354F;
@@ -44,6 +44,8 @@ final class PadView extends View {
     private Runnable repeat;
     private long resetStart;
     private boolean longDone;
+    private int tapPointer = -1; // chạm vào thư viện: nhấc tay không kéo thì mới tính là bấm
+    private float tapX, tapY;
     private final Runnable exitGame;
 
     private final OverScroller scroller;
@@ -162,7 +164,8 @@ final class PadView extends View {
     }
 
     private int maxScroll() {
-        return Math.max(0, (int) (HEIGHT * scale) - (getHeight() - getPaddingTop() - getPaddingBottom()));
+        int content = ROWS_TOP + Math.max(1, app.library().size()) * ROW + 30;
+        return Math.max(0, (int) (content * scale) - (getHeight() - getPaddingTop() - getPaddingBottom()));
     }
 
     @Override
@@ -182,7 +185,13 @@ final class PadView extends View {
         if (velocity == null) velocity = VelocityTracker.obtain();
         velocity.addMovement(e);
         if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_POINTER_DOWN) {
+            boolean flinging = !scroller.isFinished();
             scroller.forceFinished(true);
+            if (!flinging && designY(e.getY(i)) > LIBRARY_TOP) {
+                tapPointer = id;
+                tapX = e.getX(i);
+                tapY = e.getY(i);
+            }
             if (!press(id, designX(e.getX(i)), designY(e.getY(i))) && scrollPointer < 0) {
                 scrollPointer = id;
                 scrollY0 = e.getY(i);
@@ -198,6 +207,12 @@ final class PadView extends View {
                 }
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
+            if (id == tapPointer) {
+                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
+                if (Math.hypot(e.getX(i) - tapX, e.getY(i) - tapY) < slop)
+                    tapLibrary(designX(e.getX(i)), designY(e.getY(i)));
+                tapPointer = -1;
+            }
             if (id == scrollPointer) {
                 velocity.computeCurrentVelocity(1000);
                 scroller.fling(0, scroll, 0, (int) -velocity.getYVelocity(id), 0, 0, 0, maxScroll());
@@ -207,7 +222,7 @@ final class PadView extends View {
             Button b = down.remove(id);
             if (b != null) release(b);
         } else if (action == MotionEvent.ACTION_CANCEL) {
-            scrollPointer = -1;
+            scrollPointer = tapPointer = -1;
             releaseAll();
         }
         update();
@@ -225,9 +240,13 @@ final class PadView extends View {
 
     private boolean enabled(Button b) {
         boolean loaded = emu.game != null;
+        boolean normal = emu.video.active == Video.Mode.NORMAL;
         return switch (b.key) {
-            case "back", "next" -> loaded && !emu.running;
-            case "save", "load", "pause", "reset", "rec", "fast", "cheat" -> loaded;
+            case "back", "next" -> loaded && !emu.running && !normal;
+            case "fast" -> loaded && !normal;
+            // Chỉ còn bấm được khi game lỡ đứng (ví dụ phát lại hết) để chạy tiếp.
+            case "pause" -> loaded && (!normal || !emu.running);
+            case "save", "load", "reset", "rec", "cheat" -> loaded;
             case "video" -> loaded || emu.video.kept != Video.Mode.NONE;
             case "log" -> emu.engine.logSize > 0;
             default -> true;
@@ -277,6 +296,33 @@ final class PadView extends View {
             return true;
         }
         return false;
+    }
+
+    private void tapLibrary(float x, float y) {
+        if (y < ROWS_TOP) return;
+        List<String> games = app.library();
+        int i = (int) ((y - ROWS_TOP) / ROW);
+        if (i >= games.size() || x < 30 || x > 1052) return;
+        if (x > 930) app.removeFromLibrary(games.get(i));
+        else app.playFromLibrary(games.get(i));
+    }
+
+    private void drawLibrary(Canvas c) {
+        text(c, "Thư viện game", 540, LIBRARY_TOP + 40, 40, TEXT);
+        List<String> games = app.library();
+        if (games.isEmpty()) text(c, "Game đã mở sẽ hiện ở đây", 540, ROWS_TOP + 50, 34, DIM);
+        for (int i = 0; i < games.size(); i++) {
+            float top = ROWS_TOP + i * ROW;
+            String name = new java.io.File(games.get(i)).getName().replaceFirst("\\.[^.]+$", "");
+            box(c, new RectF(30, top, 1052, top + ROW - 12), CARD, LINE, 24);
+            p.setTextSize(36);
+            int fit = p.breakText(name, true, 840, null);
+            if (fit < name.length()) name = name.substring(0, Math.max(0, fit - 1)) + "…";
+            p.setColor(name.equals(emu.game) ? ORANGE : TEXT);
+            p.setTextAlign(Paint.Align.LEFT);
+            c.drawText(name, 62, top + 63, p);
+            text(c, "✕", 990, top + 50, 44, DIM);
+        }
     }
 
     private void startRepeat(boolean forward) {
@@ -404,6 +450,7 @@ final class PadView extends View {
         box(c, new RectF(30, 1174, 1052, 1860), CARD, LINE, 40);
         for (Button b : buttons) draw(c, b);
         drawStick(c);
+        drawLibrary(c);
         c.restore();
 
         if (resetStart != 0 || v.active == Video.Mode.NORMAL) postInvalidateDelayed(resetStart != 0 ? 16 : 500);

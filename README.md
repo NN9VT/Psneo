@@ -6,7 +6,8 @@ Mỗi lần code được đẩy lên nhánh `main`, GitHub Actions build APK v�
 
 ## Dùng
 - Cần BIOS PS1 (512 KB) và game `.cue`+`.bin`, `.chd` hoặc `.pbp` tự dump.
-- Save/Load: 6 slot có ảnh xem trước.
+- Save/Load: 20 slot có ảnh xem trước.
+- Thư viện game nằm dưới tay cầm (vuốt lên để xem): chạm để mở, ✕ để xóa khỏi danh sách.
 - −1 / +1 Frame: chỉ khi Pause.
 - ⏩ Tua nhanh: chạm để bật / tắt, giữ để chọn tốc độ.
 - Cheat: mã GameShark, loại 30, 80, D0–D3, E0–E3, 10, 11, 20, 21, 50.

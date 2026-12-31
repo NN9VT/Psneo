@@ -49,6 +49,7 @@ final class Emulator extends Thread {
     private ByteBuffer ram;
     volatile String game;
     Runnable onChange = () -> {};
+    Consumer<File> onLoaded = f -> {};
     private final Consumer<String> error;
     private final LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
     private AudioTrack track;
@@ -91,6 +92,7 @@ final class Emulator extends Thread {
                     ram = Native.ram();
                     game = file.getName().replaceFirst("\\.[^.]+$", "");
                     running = true;
+                    onLoaded.accept(file);
                 }
             } catch (Exception | OutOfMemoryError ex) {
                 fail(ex);
@@ -128,7 +130,7 @@ final class Emulator extends Thread {
 
     void stepForward() {
         post(() -> {
-            if (running) return;
+            if (running || video.active == Video.Mode.NORMAL) return;
             if (engine.step(liveInput, true, video.mark())) capture(Native.audio());
             else error.accept("Đã phát hết");
         });
@@ -136,7 +138,7 @@ final class Emulator extends Thread {
 
     void stepBack() {
         post(() -> {
-            if (running) return;
+            if (running || video.active == Video.Mode.NORMAL) return;
             int mark = engine.back();
             if (mark >= 0) video.cut(mark);
         });
@@ -179,6 +181,11 @@ final class Emulator extends Thread {
         post(() -> {
             if (videoW == 0) throw new IOException("Chưa có hình");
             video.start(mode, videoW, videoH, fps, rate);
+            if (mode == Video.Mode.NORMAL) { // quay Normal thì game chạy bình thường, không Pause / tua
+                engine.clearHistory();
+                fast = false;
+                running = true;
+            }
         });
     }
 

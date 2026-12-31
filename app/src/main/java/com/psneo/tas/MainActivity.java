@@ -31,6 +31,7 @@ public class MainActivity extends Activity {
         view.setFitsSystemWindows(true);
         setContentView(view);
         emu.onChange = view::postInvalidate;
+        emu.onLoaded = f -> runOnUiThread(() -> remember(f));
         emu.start();
     }
 
@@ -40,6 +41,15 @@ public class MainActivity extends Activity {
         view.releaseAll();
         emu.post(() -> {
             if (emu.running) emu.running = false;
+        });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // Đang quay Normal thì nút Pause bị khóa, nên quay lại app là chạy tiếp luôn.
+        emu.post(() -> {
+            if (emu.video.active == Video.Mode.NORMAL) emu.running = true;
         });
     }
 
@@ -106,10 +116,54 @@ public class MainActivity extends Activity {
         if (needStorage()) return;
         if (!hasBios()) { toast("Chọn BIOS trước"); pickBios(); return; }
         browse(Environment.getExternalStorageDirectory(), "Chọn game (.cue / .chd / .pbp)",
-                List.of(".cue", ".chd", ".pbp"), f -> {
-                    emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath());
-                    emu.post(this::applyCheats);
-                });
+                List.of(".cue", ".chd", ".pbp"), this::openGame);
+    }
+
+    private void openGame(File f) {
+        emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath());
+        emu.post(this::applyCheats);
+    }
+
+    // ---------- Thư viện game ----------
+
+    /** Đường dẫn các game đã mở, mới nhất đứng đầu. */
+    List<String> library() {
+        List<String> list = new ArrayList<>();
+        for (String s : getSharedPreferences("library", MODE_PRIVATE).getString("games", "").split("\n"))
+            if (!s.isEmpty()) list.add(s);
+        return list;
+    }
+
+    private void saveLibrary(List<String> list) {
+        getSharedPreferences("library", MODE_PRIVATE).edit().putString("games", String.join("\n", list)).apply();
+        view.invalidate();
+    }
+
+    private void remember(File f) {
+        List<String> list = library();
+        list.remove(f.getPath());
+        list.add(0, f.getPath());
+        saveLibrary(list);
+    }
+
+    void playFromLibrary(String path) {
+        if (needStorage()) return;
+        if (!hasBios()) { toast("Chọn BIOS trước"); pickBios(); return; }
+        File f = new File(path);
+        if (!f.exists()) { toast("Không còn thấy file, hãy xóa khỏi thư viện rồi chọn lại"); return; }
+        if (emu.game == null) openGame(f);
+        else new AlertDialog.Builder(this).setMessage("Mở " + f.getName() + "? Phần chơi chưa Save sẽ mất.")
+                .setPositiveButton("Mở", (d, w) -> openGame(f)).setNegativeButton("Hủy", null).show();
+    }
+
+    void removeFromLibrary(String path) {
+        new AlertDialog.Builder(this)
+                .setMessage("Xóa " + new File(path).getName() + " khỏi thư viện? File game vẫn còn trong máy.")
+                .setPositiveButton("Xóa", (d, w) -> {
+                    List<String> list = library();
+                    list.remove(path);
+                    saveLibrary(list);
+                }).setNegativeButton("Hủy", null).show();
     }
 
     // ---------- Save slot ----------
@@ -139,7 +193,7 @@ public class MainActivity extends Activity {
         AlertDialog dialog = new AlertDialog.Builder(this).setTitle(saving ? "Lưu vào slot" : "Nạp từ slot")
                 .setView(scroll).setNegativeButton("Đóng", null).create();
         SimpleDateFormat time = new SimpleDateFormat("dd/MM HH:mm:ss", Locale.ROOT);
-        for (int i = 1; i <= 6; i++) {
+        for (int i = 1; i <= 20; i++) {
             int slot = i;
             File f = slotFile(slot);
             LinearLayout row = new LinearLayout(this);
@@ -153,7 +207,9 @@ public class MainActivity extends Activity {
             if (f.exists()) {
                 try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f)))) {
                     Pack.Shot s = TasEngine.readShot(in);
-                    thumb.setImageBitmap(Bitmap.createBitmap(s.pixels(), s.w, s.h, Bitmap.Config.ARGB_8888));
+                    // Thu nhỏ để 20 ảnh không tốn nhiều RAM.
+                    thumb.setImageBitmap(Bitmap.createScaledBitmap(
+                            Bitmap.createBitmap(s.pixels(), s.w, s.h, Bitmap.Config.ARGB_8888), 160, 120, true));
                     thumb.setScaleType(ImageView.ScaleType.FIT_XY);
                     label.setText(String.format(Locale.ROOT, "Slot %d\n%.1f MB · %s",
                             slot, f.length() / 1048576.0, time.format(new Date(f.lastModified()))));
@@ -389,7 +445,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (emu.game == null) { videoResult(); return; }
-        List<String> items = new ArrayList<>(List.of("Normal (hình + tiếng, 1x)", "Frames (từng frame, có tiếng)"));
+        List<String> items = new ArrayList<>(List.of("Normal", "Frames"));
         if (v.kept != Video.Mode.NONE) items.add("Mở bản quay tạm");
         new AlertDialog.Builder(this).setTitle("Video").setItems(items.toArray(new String[0]), (d, i) -> {
             if (i == 2) videoResult();
