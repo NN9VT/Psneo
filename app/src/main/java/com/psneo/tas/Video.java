@@ -75,9 +75,9 @@ final class Video {
     }
 
     /** FRAMES: chụp một khung thật. */
-    void capture(int[] argb, int w, int h) throws IOException {
+    void capture(int[] argb, int w, int h, short[] pcm) throws IOException {
         if (active != Mode.FRAMES) return;
-        store.add(argb, w, h);
+        store.add(argb, w, h, pcm);
         frameCount = store.size();
     }
 
@@ -137,11 +137,16 @@ final class Video {
         int n = s.size();
         if (n == 0) throw new IOException("Chưa có khung nào");
         int base = hiRes(s, n) ? 2 : 1;
-        Mp4Writer w = new Mp4Writer(out, 320 * base * scale, 240 * base * scale, (int) Math.round(fps), 0);
+        Mp4Writer w = new Mp4Writer(out, 320 * base * scale, 240 * base * scale, (int) Math.round(fps), rate);
         try {
+            long samples = 0;
             for (int i = 0; i < n; i++) {
                 Pack.Shot shot = s.get(i);
-                w.frame(shot.pixels(), shot.w, shot.h, (long) (i * 1_000_000L / fps));
+                short[] pcm = s.audio(i);
+                // Thời gian hình tính theo số mẫu tiếng để không lệch.
+                w.frame(shot.pixels(), shot.w, shot.h, samples * 1_000_000 / rate);
+                w.audio(pcm);
+                samples += pcm.length / 2;
                 if (i % 30 == 0) progress.accept(i * 100 / n);
             }
         } finally {

@@ -113,7 +113,7 @@ final class Emulator extends Thread {
     void stepForward() {
         post(() -> {
             if (running) return;
-            if (engine.step(liveInput, true, video.mark())) capture();
+            if (engine.step(liveInput, true, video.mark())) capture(Native.audio());
             else error.accept("Đã phát hết");
         });
     }
@@ -172,8 +172,8 @@ final class Emulator extends Thread {
         return px;
     }
 
-    private void capture() throws IOException {
-        if (video.active == Video.Mode.FRAMES && videoW > 0) video.capture(pixels(), videoW, videoH);
+    private void capture(short[] pcm) throws IOException {
+        if (video.active == Video.Mode.FRAMES && videoW > 0) video.capture(pixels(), videoW, videoH, pcm);
     }
 
     private void refresh() {
@@ -223,7 +223,7 @@ final class Emulator extends Thread {
                 }
                 short[] pcm = Native.audio();
                 if (sound) track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
-                capture();
+                capture(pcm);
                 if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(pixels(), videoW, videoH, pcm);
                 count++;
                 long now = System.nanoTime();

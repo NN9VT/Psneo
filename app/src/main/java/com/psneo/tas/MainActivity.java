@@ -289,7 +289,7 @@ public class MainActivity extends Activity {
             return;
         }
         if (emu.game == null) { videoResult(); return; }
-        List<String> items = new ArrayList<>(List.of("Normal (hình + tiếng, 1x)", "Frames (từng frame, không tiếng)"));
+        List<String> items = new ArrayList<>(List.of("Normal (hình + tiếng, 1x)", "Frames (từng frame, có tiếng)"));
         if (v.kept != Video.Mode.NONE) items.add("Mở bản quay tạm");
         new AlertDialog.Builder(this).setTitle("Video").setItems(items.toArray(new String[0]), (d, i) -> {
             if (i == 2) videoResult();

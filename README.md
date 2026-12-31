@@ -9,7 +9,7 @@ Mỗi lần code được đẩy lên nhánh `main`, GitHub Actions build APK v�
 - Save/Load: 6 slot có ảnh xem trước.
 - −1 / +1 Frame: chỉ khi Pause.
 - Hold: khi Pause, bấm đúp nút hoặc hướng để giữ / thả.
-- Rec: ghi input theo numpad notation. Video: Normal (hình + tiếng) hoặc Frames (MP4/GIF).
+- Rec: ghi input theo numpad notation. Video: Normal (hình + tiếng) hoặc Frames (MP4 có tiếng, GIF không tiếng).
 - Video xuất ra nằm ở `Movies/PSneoTAS/`.
 
 ## Giới hạn hiện tại
