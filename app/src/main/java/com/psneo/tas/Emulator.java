@@ -147,7 +147,7 @@ final class Emulator extends Thread {
             try (OutputStream os = new FileOutputStream(tmp)) { engine.save(os); }
             Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
             video.markSlot(slot);
-            error.accept("Đã lưu slot " + slot);
+            error.accept("Đã lưu slot " + slot + (video.mark() >= 0 ? " · mốc F" + video.mark() : ""));
         });
     }
 
