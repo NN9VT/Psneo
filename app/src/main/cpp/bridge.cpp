@@ -30,7 +30,7 @@ SYM(retro_init); SYM(retro_deinit); SYM(retro_set_environment); SYM(retro_set_vi
 SYM(retro_set_audio_sample); SYM(retro_set_audio_sample_batch); SYM(retro_set_input_poll);
 SYM(retro_set_input_state); SYM(retro_load_game); SYM(retro_unload_game); SYM(retro_run);
 SYM(retro_serialize_size); SYM(retro_serialize); SYM(retro_unserialize);
-SYM(retro_get_system_av_info); SYM(retro_set_controller_port_device); SYM(retro_reset);
+SYM(retro_get_system_av_info); SYM(retro_set_controller_port_device); SYM(retro_reset); SYM(retro_get_memory_data); SYM(retro_get_memory_size);
 
 void logCb(retro_log_level, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -138,7 +138,7 @@ JNI(jboolean, load)(JNIEnv *env, jclass, jstring corePath, jstring gamePath, jst
     LOAD(retro_set_audio_sample) LOAD(retro_set_audio_sample_batch) LOAD(retro_set_input_poll)
     LOAD(retro_set_input_state) LOAD(retro_load_game) LOAD(retro_unload_game) LOAD(retro_run)
     LOAD(retro_serialize_size) LOAD(retro_serialize) LOAD(retro_unserialize)
-    LOAD(retro_get_system_av_info) LOAD(retro_set_controller_port_device) LOAD(retro_reset)
+    LOAD(retro_get_system_av_info) LOAD(retro_set_controller_port_device) LOAD(retro_reset) LOAD(retro_get_memory_data) LOAD(retro_get_memory_size)
     p_retro_set_environment(envCb);
     p_retro_init();
     p_retro_set_video_refresh(videoCb);
@@ -225,4 +225,12 @@ JNI(void, setVideo)(JNIEnv *env, jclass, jintArray argb, jint w, jint h) {
     }
     shown = frame;
     patchNext = true;
+}
+
+// RAM chính của PS1 để áp cheat.
+JNI(jobject, ram)(JNIEnv *env, jclass) {
+    if (!gameLoaded) return nullptr;
+    void *data = p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
+    size_t n = p_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
+    return data && n ? env->NewDirectByteBuffer(data, (jlong) n) : nullptr;
 }

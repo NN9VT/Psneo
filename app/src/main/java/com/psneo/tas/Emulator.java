@@ -3,7 +3,9 @@ package com.psneo.tas;
 import android.graphics.Bitmap;
 import android.media.*;
 import java.io.*;
+import java.nio.ByteBuffer;
 import java.nio.file.*;
+import java.util.List;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
 
@@ -13,7 +15,12 @@ final class Emulator extends Thread {
 
     final Bitmap screen = Bitmap.createBitmap(1024, 576, Bitmap.Config.ARGB_8888);
     final TasEngine engine = new TasEngine(new TasEngine.Core() {
-        public void run(int input) { Native.run(input); refresh(); }
+        public void run(int input) {
+            Native.run(input);
+            List<int[][]> codes = cheats;
+            if (!codes.isEmpty() && ram != null) Cheats.apply(codes, ram);
+            refresh();
+        }
         public byte[] save() { return Native.save(); }
         public boolean restore(byte[] s) { return Native.restore(s); }
         public void reset() { Native.reset(); }
@@ -36,6 +43,10 @@ final class Emulator extends Thread {
     final Video video;
     volatile int videoW, videoH, measured, liveInput;
     volatile boolean running, sound = true;
+    volatile boolean fast;
+    volatile int fastFactor; // 0 = nhanh hết mức
+    volatile List<int[][]> cheats = List.of(); // các cheat đang bật
+    private ByteBuffer ram;
     volatile String game;
     Runnable onChange = () -> {};
     private final Consumer<String> error;
@@ -77,6 +88,7 @@ final class Emulator extends Thread {
                     fps = Native.fps();
                     rate = Native.sampleRate();
                     openAudio();
+                    ram = Native.ram();
                     game = file.getName().replaceFirst("\\.[^.]+$", "");
                     running = true;
                 }
@@ -92,6 +104,9 @@ final class Emulator extends Thread {
         game = null;
         videoW = videoH = 0;
         engine.forget();
+        fast = false;
+        ram = null;
+        cheats = List.of();
         try { video.stop(); } catch (IOException e) { fail(e); }
         Native.unload();
     }
@@ -106,6 +121,7 @@ final class Emulator extends Thread {
     void togglePause() {
         post(() -> {
             if (!running) engine.clearHistory();
+            else fast = false;
             running = !running;
         });
     }
@@ -155,6 +171,7 @@ final class Emulator extends Thread {
         post(() -> {
             try (InputStream is = new FileInputStream(source)) { engine.load(is); }
             video.loadSlot(slot);
+            fast = false;
         });
     }
 
@@ -222,7 +239,7 @@ final class Emulator extends Thread {
                     continue;
                 }
                 short[] pcm = Native.audio();
-                if (sound) track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
+                if (sound && !fast) track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
                 capture(pcm);
                 if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(pixels(), videoW, videoH, pcm);
                 count++;
@@ -232,7 +249,8 @@ final class Emulator extends Thread {
                     mark = now;
                     count = 0;
                 }
-                next = Math.max(next + (long) (1e9 / fps), now - 100_000_000);
+                if (fast && fastFactor == 0) next = now;
+                else next = Math.max(next + (long) (1e9 / fps / (fast ? fastFactor : 1)), now - 100_000_000);
             } catch (InterruptedException ex) {
                 return;
             } catch (Exception | OutOfMemoryError ex) {

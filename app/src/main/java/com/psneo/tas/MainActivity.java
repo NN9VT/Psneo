@@ -106,8 +106,10 @@ public class MainActivity extends Activity {
         if (needStorage()) return;
         if (!hasBios()) { toast("Chọn BIOS trước"); pickBios(); return; }
         browse(Environment.getExternalStorageDirectory(), "Chọn game (.cue / .chd / .pbp)",
-                List.of(".cue", ".chd", ".pbp"), f ->
-                        emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath()));
+                List.of(".cue", ".chd", ".pbp"), f -> {
+                    emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath());
+                    emu.post(this::applyCheats);
+                });
     }
 
     // ---------- Save slot ----------
@@ -275,6 +277,104 @@ public class MainActivity extends Activity {
                     for (int i = 0; i < on.length; i++) if (on[i]) mask |= 1 << ids[i];
                     view.setMacro(m, mask);
                 }).show();
+    }
+
+    // ---------- Tua nhanh và Cheat ----------
+
+    void fastSpeed() {
+        int[] factors = {2, 4, 0};
+        new AlertDialog.Builder(this).setTitle("Tốc độ tua")
+                .setItems(new String[]{"2x", "4x", "Nhanh hết mức"}, (d, i) -> {
+                    emu.fastFactor = factors[i];
+                    view.invalidate();
+                }).show();
+    }
+
+    private List<Cheats.Cheat> loadCheats() {
+        return Cheats.restore(getSharedPreferences("cheats", MODE_PRIVATE).getString(emu.game, ""));
+    }
+
+    private void saveCheats(List<Cheats.Cheat> list) {
+        getSharedPreferences("cheats", MODE_PRIVATE).edit().putString(emu.game, Cheats.store(list)).apply();
+        applyCheats();
+    }
+
+    private void applyCheats() {
+        if (emu.game == null) return;
+        List<int[][]> on = new ArrayList<>();
+        for (Cheats.Cheat c : loadCheats()) if (c.on) on.add(c.lines);
+        emu.cheats = on;
+        view.postInvalidate();
+    }
+
+    void cheats() {
+        if (emu.game == null) return;
+        List<Cheats.Cheat> list = loadCheats();
+        LinearLayout root = column(), rows = new LinearLayout(this), actions = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(rows);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
+        root.addView(actions);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("Cheat (GameShark)")
+                .setView(root).setNegativeButton("Đóng", null).create();
+        if (list.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("Chưa có cheat nào.");
+            rows.addView(empty);
+        }
+        for (Cheats.Cheat c : list) {
+            LinearLayout row = new LinearLayout(this);
+            CheckBox box = new CheckBox(this);
+            box.setText(c.name);
+            box.setChecked(c.on);
+            box.setOnCheckedChangeListener((v, on) -> { c.on = on; saveCheats(list); });
+            row.addView(box, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+            android.widget.Button edit = new android.widget.Button(this);
+            edit.setText("Sửa");
+            edit.setOnClickListener(v -> { dialog.dismiss(); editCheat(list, c); });
+            row.addView(edit);
+            rows.addView(row);
+        }
+        button(actions, "Thêm cheat", () -> { dialog.dismiss(); editCheat(list, null); });
+        dialog.show();
+    }
+
+    private void editCheat(List<Cheats.Cheat> list, Cheats.Cheat old) {
+        LinearLayout root = column();
+        EditText name = new EditText(this), code = new EditText(this);
+        name.setHint("Tên (ví dụ: Máu vô hạn)");
+        name.setSingleLine();
+        code.setHint("800XXXXX YYYY\nmỗi dòng một code");
+        code.setTypeface(Typeface.MONOSPACE);
+        code.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | android.text.InputType.TYPE_TEXT_FLAG_CAP_CHARACTERS | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        code.setMinLines(4);
+        if (old != null) {
+            name.setText(old.name);
+            code.setText(old.code);
+        }
+        root.addView(name);
+        root.addView(code);
+        AlertDialog.Builder b = new AlertDialog.Builder(this).setTitle(old == null ? "Thêm cheat" : "Sửa cheat")
+                .setView(root).setPositiveButton("Lưu", null).setNegativeButton("Hủy", null);
+        if (old != null) b.setNeutralButton("Xóa", (d, w) -> { list.remove(old); saveCheats(list); });
+        AlertDialog dialog = b.create();
+        dialog.show();
+        // Code sai thì giữ hộp thoại lại để sửa.
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            try {
+                String title = name.getText().toString().trim();
+                Cheats.Cheat c = new Cheats.Cheat(title.isEmpty() ? "Cheat " + (list.size() + 1) : title,
+                        code.getText().toString(), true);
+                if (old == null) list.add(c);
+                else list.set(list.indexOf(old), c);
+                saveCheats(list);
+                dialog.dismiss();
+            } catch (IllegalArgumentException ex) {
+                toast(ex.getMessage());
+            }
+        });
     }
 
     // ---------- Video ----------

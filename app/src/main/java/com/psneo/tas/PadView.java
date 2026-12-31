@@ -43,6 +43,7 @@ final class PadView extends View {
     private float scale = 1, ox, oy;
     private Runnable repeat;
     private long resetStart;
+    private boolean longDone;
     private final Runnable exitGame;
 
     private final OverScroller scroller;
@@ -70,11 +71,13 @@ final class PadView extends View {
         add("log", 0, 444, 140, 547, 243);
         add("rec", 0, 560, 140, 720, 243);
         add("video", 0, 800, 140, 1041, 243);
-        add("save", 0, 29, 1053, 187, 1155);
-        add("load", 0, 200, 1053, 359, 1155);
-        add("pause", 0, 372, 1053, 559, 1155);
-        add("back", 0, 572, 1053, 801, 1155);
-        add("next", 0, 813, 1053, 1052, 1155);
+        add("save", 0, 29, 1053, 157, 1155);
+        add("load", 0, 167, 1053, 295, 1155);
+        add("fast", 0, 305, 1053, 433, 1155);
+        add("pause", 0, 443, 1053, 603, 1155);
+        add("back", 0, 613, 1053, 827, 1155);
+        add("next", 0, 837, 1053, 1052, 1155);
+        add("cheat", 0, 885, 22, 1041, 118);
         add("macros", 0, 58, 1203, 154, 1311);
         for (int i = 0; i < 4; i++) add("m" + i, 0, 172 + 217 * i, 1203, 371 + 217 * i, 1311);
         add("g", 1 << 12, 58, 1327, 278, 1417);
@@ -224,7 +227,7 @@ final class PadView extends View {
         boolean loaded = emu.game != null;
         return switch (b.key) {
             case "back", "next" -> loaded && !emu.running;
-            case "save", "load", "pause", "reset", "rec" -> loaded;
+            case "save", "load", "pause", "reset", "rec", "fast", "cheat" -> loaded;
             case "video" -> loaded || emu.video.kept != Video.Mode.NONE;
             case "log" -> emu.engine.logSize > 0;
             default -> true;
@@ -262,6 +265,11 @@ final class PadView extends View {
             if (b.key.equals("next") || b.key.equals("back")) {
                 update();
                 startRepeat(b.key.equals("next"));
+            } else if (b.key.equals("fast")) {
+                longDone = false;
+                stopRepeat();
+                repeat = () -> { longDone = true; app.fastSpeed(); };
+                postDelayed(repeat, 500);
             } else if (b.key.equals("reset")) {
                 resetStart = SystemClock.uptimeMillis();
                 postDelayed(exitGame, RESET_HOLD);
@@ -293,6 +301,11 @@ final class PadView extends View {
     private void release(Button b) {
         switch (b.key) {
             case "next", "back" -> stopRepeat();
+            case "fast" -> {
+                stopRepeat();
+                if (!longDone) emu.fast = !emu.fast;
+            }
+            case "cheat" -> app.cheats();
             case "save" -> app.slots(true);
             case "load" -> app.slots(false);
             case "pause" -> emu.togglePause();
@@ -355,7 +368,9 @@ final class PadView extends View {
             if (t.replayPos >= 0) status += " · PHÁT " + t.replayPos + "/" + t.logSize;
             else if (t.recording) status += " · REC " + t.logSize + "f";
         }
-        text(c, status, 540, 95, 36, GREEN);
+        p.setTextSize(36);
+        float wide = p.measureText(status); // không để chữ đè lên nút Cheat
+        text(c, status, 540, 95, wide > 660 ? 36 * 660 / wide : 36, GREEN);
         p.setColor(LINE);
         p.setStrokeWidth(3);
         c.drawLine(760, 145, 760, 238, p);
@@ -417,6 +432,8 @@ final class PadView extends View {
         boolean on = pressed || hold
                 || (b.key.equals("p1") && port == 0) || (b.key.equals("p2") && port == 1)
                 || (b.key.equals("scan") && scanlines)
+                || (b.key.equals("fast") && emu.fast)
+                || (b.key.equals("cheat") && !emu.cheats.isEmpty())
                 || (b.key.equals("rec") && emu.engine.recording);
         if (b.key.equals("log") && !enabled(b)) return; // chỉ hiện khi có dữ liệu
         boolean off = !enabled(b);
@@ -447,11 +464,13 @@ final class PadView extends View {
             case "log" -> "LOG";
             case "rec" -> emu.engine.recording ? "■ Rec" : "● Rec";
             case "video" -> videoLabel();
+            case "fast" -> "⏩" + (emu.fastFactor == 0 ? "" : " " + emu.fastFactor + "x");
+            case "cheat" -> "Cheat";
             case "save" -> "Save";
             case "load" -> "Load";
             case "pause" -> emu.game == null || emu.running ? "❚❚ Pause" : "▶ Tiếp";
-            case "back" -> "◁ −1 Frame";
-            case "next" -> "▷ +1 Frame";
+            case "back" -> "◁ −1F";
+            case "next" -> "▷ +1F";
             case "macros" -> "☰";
             case "p1" -> "P1";
             case "p2" -> "P2";

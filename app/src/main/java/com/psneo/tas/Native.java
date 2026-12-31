@@ -14,5 +14,6 @@ final class Native {
     static native byte[] save();
     static native boolean restore(byte[] state);
     static native void reset();
+    static native java.nio.ByteBuffer ram();
     static native void setVideo(int[] argb, int w, int h);
 }

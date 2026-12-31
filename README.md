@@ -8,6 +8,8 @@ Mỗi lần code được đẩy lên nhánh `main`, GitHub Actions build APK v�
 - Cần BIOS PS1 (512 KB) và game `.cue`+`.bin`, `.chd` hoặc `.pbp` tự dump.
 - Save/Load: 6 slot có ảnh xem trước.
 - −1 / +1 Frame: chỉ khi Pause.
+- ⏩ Tua nhanh: chạm để bật / tắt, giữ để chọn tốc độ.
+- Cheat: mã GameShark, loại 30, 80, D0–D3, E0–E3, 10, 11, 20, 21, 50.
 - Hold: khi Pause, bấm đúp nút hoặc hướng để giữ / thả.
 - Rec: ghi input theo numpad notation. Video: Normal (hình + tiếng) hoặc Frames (MP4 có tiếng, GIF không tiếng).
 - Video xuất ra nằm ở `Movies/PSneoTAS/`.
