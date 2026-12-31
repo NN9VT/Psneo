@@ -12,7 +12,7 @@ import java.util.*;
 
 /** Toàn bộ giao diện, vẽ trên khung thiết kế rộng 1080; cuộn dọc được nếu màn hình thấp. */
 final class PadView extends View {
-    private static final int LIBRARY_TOP = 1875, ROWS_TOP = 1955, ROW = 112;
+    private static final int LIBRARY_TOP = 1875, ROWS_TOP = 1955, ROW = 112, BIOS_LEFT = 880;
     private static final int BG = 0xFF0E1015, CARD = 0xFF171A22, LINE = 0xFF343946,
             TEXT = 0xFFE2E6EE, DIM = 0xFF8D98AC, ORANGE = 0xFFFF6A00, GREEN = 0xFF10C98F,
             SKY = 0xFF8ED4F5, RED = 0xFFE5354F;
@@ -46,6 +46,9 @@ final class PadView extends View {
     private boolean longDone;
     private int tapPointer = -1; // chạm vào thư viện: nhấc tay không kéo thì mới tính là bấm
     private float tapX, tapY;
+    private String heldGame; // game đang bị đè trong thư viện
+    private long heldSince;
+    private final Runnable deleteGame;
     private final Runnable exitGame;
 
     private final OverScroller scroller;
@@ -66,6 +69,13 @@ final class PadView extends View {
             down.values().removeIf(b -> b.key.equals("reset"));
             clearHold();
             emu.exit();
+        };
+        deleteGame = () -> { // đè đủ 3 giây mới xóa
+            app.getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(60, 80));
+            app.removeFromLibrary(heldGame);
+            heldGame = null;
+            tapPointer = -1;
+            invalidate();
         };
         add("scan", 0, 39, 140, 142, 243);
         add("sound", 0, 155, 140, 258, 243);
@@ -117,6 +127,7 @@ final class PadView extends View {
         stopRepeat();
         resetStart = 0;
         removeCallbacks(exitGame);
+        cancelDelete();
         update();
     }
 
@@ -191,6 +202,10 @@ final class PadView extends View {
                 tapPointer = id;
                 tapX = e.getX(i);
                 tapY = e.getY(i);
+                heldSince = SystemClock.uptimeMillis();
+                heldGame = gameAt(designX(tapX), designY(tapY));
+                if (heldGame != null && designX(tapX) <= BIOS_LEFT) postDelayed(deleteGame, RESET_HOLD);
+                else heldGame = null;
             }
             if (!press(id, designX(e.getX(i)), designY(e.getY(i))) && scrollPointer < 0) {
                 scrollPointer = id;
@@ -201,6 +216,11 @@ final class PadView extends View {
                 int pid = e.getPointerId(k);
                 PointF f = stick.get(pid);
                 if (f != null) f.set(designX(e.getX(k)), designY(e.getY(k)));
+                if (pid == tapPointer && Math.hypot(e.getX(k) - tapX, e.getY(k) - tapY)
+                        >= ViewConfiguration.get(getContext()).getScaledTouchSlop()) {
+                    tapPointer = -1; // đang cuộn: hủy bấm / đè
+                    cancelDelete();
+                }
                 if (pid == scrollPointer) {
                     scroll = Math.max(0, Math.min(maxScroll(), scroll + (int) (scrollY0 - e.getY(k))));
                     scrollY0 = e.getY(k);
@@ -208,9 +228,9 @@ final class PadView extends View {
             }
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_POINTER_UP) {
             if (id == tapPointer) {
-                int slop = ViewConfiguration.get(getContext()).getScaledTouchSlop();
-                if (Math.hypot(e.getX(i) - tapX, e.getY(i) - tapY) < slop)
-                    tapLibrary(designX(e.getX(i)), designY(e.getY(i)));
+                // Đè dở chừng rồi thả thì không làm gì.
+                if (SystemClock.uptimeMillis() - heldSince < 500) tapLibrary(designX(e.getX(i)), designY(e.getY(i)));
+                cancelDelete();
                 tapPointer = -1;
             }
             if (id == scrollPointer) {
@@ -223,6 +243,7 @@ final class PadView extends View {
             if (b != null) release(b);
         } else if (action == MotionEvent.ACTION_CANCEL) {
             scrollPointer = tapPointer = -1;
+            cancelDelete();
             releaseAll();
         }
         update();
@@ -298,30 +319,51 @@ final class PadView extends View {
         return false;
     }
 
-    private void tapLibrary(float x, float y) {
-        if (y < ROWS_TOP) return;
+    private String gameAt(float x, float y) {
+        if (y < ROWS_TOP || x < 30 || x > 1052) return null;
         List<String> games = app.library();
         int i = (int) ((y - ROWS_TOP) / ROW);
-        if (i >= games.size() || x < 30 || x > 1052) return;
-        if (x > 930) app.removeFromLibrary(games.get(i));
-        else app.playFromLibrary(games.get(i));
+        return i < games.size() ? games.get(i) : null;
+    }
+
+    private void cancelDelete() {
+        removeCallbacks(deleteGame);
+        heldGame = null;
+    }
+
+    private void tapLibrary(float x, float y) {
+        String game = gameAt(x, y);
+        if (game == null) return;
+        if (x > BIOS_LEFT) app.changeBios(game);
+        else app.playFromLibrary(game);
     }
 
     private void drawLibrary(Canvas c) {
-        text(c, "Thư viện game", 540, LIBRARY_TOP + 40, 40, TEXT);
+        text(c, "Thư viện game", 540, LIBRARY_TOP + 25, 40, TEXT);
+        text(c, "Đè 3 giây để xóa", 540, LIBRARY_TOP + 65, 28, DIM);
         List<String> games = app.library();
         if (games.isEmpty()) text(c, "Game đã mở sẽ hiện ở đây", 540, ROWS_TOP + 50, 34, DIM);
         for (int i = 0; i < games.size(); i++) {
             float top = ROWS_TOP + i * ROW;
-            String name = new java.io.File(games.get(i)).getName().replaceFirst("\\.[^.]+$", "");
+            String path = games.get(i);
+            String name = new java.io.File(path).getName().replaceFirst("\\.[^.]+$", "");
+            boolean current = name.equals(emu.game);
             box(c, new RectF(30, top, 1052, top + ROW - 12), CARD, LINE, 24);
             p.setTextSize(36);
-            int fit = p.breakText(name, true, 840, null);
+            int fit = p.breakText(name, true, 800, null);
             if (fit < name.length()) name = name.substring(0, Math.max(0, fit - 1)) + "…";
-            p.setColor(name.equals(emu.game) ? ORANGE : TEXT);
+            p.setColor(current ? ORANGE : TEXT);
             p.setTextAlign(Paint.Align.LEFT);
             c.drawText(name, 62, top + 63, p);
-            text(c, "✕", 990, top + 50, 44, DIM);
+            box(c, new RectF(BIOS_LEFT + 10, top + 18, 1032, top + ROW - 30), BG, LINE, 18);
+            text(c, "BIOS " + app.biosOf(path), (BIOS_LEFT + 1042) / 2f, top + 50, 30, DIM);
+            if (path.equals(heldGame)) {
+                float part = Math.min(1f, (SystemClock.uptimeMillis() - heldSince) / (float) RESET_HOLD);
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(RED);
+                c.drawRect(48, top + ROW - 24, 48 + (BIOS_LEFT - 60) * part, top + ROW - 16, p);
+                postInvalidateOnAnimation();
+            }
         }
     }
 
@@ -443,7 +485,7 @@ final class PadView extends View {
             text(c, "Nạp game và BIOS", 540, 520, 46, TEXT);
             box(c, new RectF(350, 590, 730, 690), ORANGE, ORANGE, 30);
             text(c, "Chọn game", 540, 640, 42, BG);
-            text(c, app.hasBios() ? "✓ BIOS sẵn sàng (chạm để đổi)" : "Chạm vào đây để chọn BIOS", 540, 760, 36,
+            text(c, app.hasBios() ? app.biosSummary() + "  (chạm để nạp)" : "Chạm vào đây để chọn BIOS", 540, 760, 36,
                     app.hasBios() ? GREEN : DIM);
         }
 
