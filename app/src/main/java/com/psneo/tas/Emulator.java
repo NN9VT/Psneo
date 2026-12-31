@@ -17,7 +17,7 @@ final class Emulator extends Thread {
     }, 160L << 20);
 
     final Bitmap screen = Bitmap.createBitmap(1024, 576, Bitmap.Config.ARGB_8888);
-    volatile int videoW, videoH, liveInput, speed = 100;
+    volatile int videoW, videoH, measured, liveInput, speed = 100;
     volatile boolean running, sound = true;
     volatile String game;
     Runnable onChange = () -> {};
@@ -103,6 +103,9 @@ final class Emulator extends Thread {
 
     @Override
     public void run() {
+        android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+        long mark = System.nanoTime();
+        int count = 0;
         long next = System.nanoTime();
         while (true) {
             try {
@@ -116,6 +119,13 @@ final class Emulator extends Thread {
                 } else if (sound && speed == 100) {
                     short[] a = Native.audio();
                     track.write(a, 0, a.length, AudioTrack.WRITE_NON_BLOCKING);
+                }
+                count++;
+                long now = System.nanoTime();
+                if (now - mark >= 1_000_000_000L) { // đo tốc độ thật để biết còn lag không
+                    measured = (int) Math.round(count * 1e9 / (now - mark));
+                    mark = now;
+                    count = 0;
                 }
                 refresh();
                 next = Math.max(next + (long) (1e9 / fps * 100 / speed), System.nanoTime() - 100_000_000);

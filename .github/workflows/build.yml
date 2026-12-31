@@ -20,10 +20,10 @@ jobs:
           curl -fL -o /tmp/core.zip https://buildbot.libretro.com/nightly/android/latest/arm64-v8a/mednafen_psx_libretro_android.so.zip
           mkdir -p app/src/main/jniLibs/arm64-v8a
           unzip -p /tmp/core.zip > app/src/main/jniLibs/arm64-v8a/libcore.so
-      - run: gradle --no-daemon assembleDebug
+      - run: gradle --no-daemon assembleRelease
       - name: Đăng APK lên Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk PSneoTAS.apk
+          cp app/build/outputs/apk/release/app-release.apk PSneoTAS.apk
           gh release create "build-$GITHUB_RUN_NUMBER" PSneoTAS.apk --title "Bản build $GITHUB_RUN_NUMBER" --notes "Core: Beetle PSX (GPLv2), https://github.com/libretro/beetle-psx-libretro" --target "$GITHUB_SHA"

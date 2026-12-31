@@ -20,6 +20,7 @@ unsigned frameW = 0, frameH = 0;
 std::vector<int16_t> audio;
 uint32_t pads[2] = {0, 0};
 double fps = 60.0, sampleRate = 44100.0;
+std::vector<uint8_t> stateBuf; // dùng lại để khỏi cấp phát 16 MB mỗi lần
 
 #define SYM(name) decltype(&name) p_##name = nullptr
 SYM(retro_init); SYM(retro_deinit); SYM(retro_set_environment); SYM(retro_set_video_refresh);
@@ -170,20 +171,28 @@ JNI(jint, video)(JNIEnv *env, jclass, jobject bitmap) {
     return (jint) ((frameW << 16) | frameH);
 }
 
+// Core xin dư chỗ cho save state: cắt phần số 0 ở cuối để nén nhanh hơn, khi nạp thì bù lại.
 JNI(jbyteArray, save)(JNIEnv *env, jclass) {
     if (!gameLoaded) return nullptr;
     size_t n = p_retro_serialize_size();
-    std::vector<uint8_t> buf(n);
-    if (!n || !p_retro_serialize(buf.data(), n)) return nullptr;
+    stateBuf.assign(n, 0);
+    if (!n || !p_retro_serialize(stateBuf.data(), n)) return nullptr;
+    while (n >= 8) {
+        uint64_t tail;
+        memcpy(&tail, stateBuf.data() + n - 8, 8);
+        if (tail) break;
+        n -= 8;
+    }
     jbyteArray a = env->NewByteArray((jsize) n);
-    if (a) env->SetByteArrayRegion(a, 0, (jsize) n, (const jbyte *) buf.data());
+    if (a) env->SetByteArrayRegion(a, 0, (jsize) n, (const jbyte *) stateBuf.data());
     return a;
 }
 
 JNI(jboolean, restore)(JNIEnv *env, jclass, jbyteArray state) {
     if (!gameLoaded) return false;
-    jsize n = env->GetArrayLength(state);
-    std::vector<uint8_t> buf(n);
-    env->GetByteArrayRegion(state, 0, n, (jbyte *) buf.data());
-    return p_retro_unserialize(buf.data(), n);
+    size_t n = env->GetArrayLength(state);
+    size_t full = p_retro_serialize_size();
+    stateBuf.assign(n > full ? n : full, 0);
+    env->GetByteArrayRegion(state, 0, (jsize) n, (jbyte *) stateBuf.data());
+    return p_retro_unserialize(stateBuf.data(), stateBuf.size());
 }

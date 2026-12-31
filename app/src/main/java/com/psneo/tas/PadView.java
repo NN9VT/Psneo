@@ -269,7 +269,7 @@ final class PadView extends View {
         text(c, "PSneo TAS · Beetle PSX", 540, 40, 36, DIM);
         String status = emu.game == null ? "Chưa nạp game"
                 : "Frame " + t.frame + "/" + t.length + " · RR " + t.rerecords + " · "
-                + (t.playing ? "PHÁT" : "GHI") + " · " + emu.speed + "%";
+                + (t.playing ? "PHÁT" : "GHI") + " · " + emu.speed + "%" + (emu.running ? " · " + emu.measured + " fps" : "");
         text(c, status, 540, 95, 36, GREEN);
 
         box(c, new RectF(30, 268, 1052, 1032), 0xFF07080B, LINE, 40);
