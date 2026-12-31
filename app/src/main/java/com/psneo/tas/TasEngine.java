@@ -2,200 +2,188 @@ package com.psneo.tas;
 
 import java.io.*;
 import java.util.*;
-import java.util.zip.*;
 
-/**
- * Logic TAS, không phụ thuộc Android.
- * frame = số khung đã chạy. inputs[i] = nút bấm ở khung thứ i (P1 ở 16 bit thấp, P2 ở 16 bit cao).
- * Lùi khung = nạp keyframe gần nhất phía trước rồi chạy lại theo input đã ghi.
- */
+/** Save slot, lịch sử -1 Frame và ghi input. Không phụ thuộc Android. */
 final class TasEngine {
     interface Core {
         void run(int input);
         byte[] save();
         boolean restore(byte[] state);
+        void reset();
+        Pack.Shot shot();
+        void show(Pack.Shot s);
     }
 
-    static final int KEY_INTERVAL = 30;
-    private static final int MAGIC = 0x50535441; // "PSTA"
+    private static final class Step {
+        byte[] state;
+        Pack.Shot shot;
+        int logSize, replayPos, videoMark;
+    }
+
+    static final int MAX_STEPS = 120;
+    private static final long MAX_BYTES = 96L << 20;
+    private static final int MAGIC = 0x50534E32; // "PSN2"
 
     private final Core core;
-    private final long budget;
-    private final TreeMap<Integer, byte[]> keys = new TreeMap<>();
-    private long keyBytes;
-    private int[] inputs = new int[4096];
-    int length, frame, rerecords;
-    boolean playing; // true = phát movie, false = đang ghi
+    private final ArrayDeque<Step> history = new ArrayDeque<>();
+    private long historyBytes;
+    private int[] log = new int[4096];
+    private byte[] logState;
+    private Pack.Shot logShot;
+    volatile int logSize;
+    volatile boolean recording;
+    volatile int replayPos = -1;
 
-    TasEngine(Core core, long budget) {
-        this.core = core;
-        this.budget = budget;
-    }
+    TasEngine(Core core) { this.core = core; }
 
-    /** Gọi một lần ngay sau khi nạp game: mốc khung 0 của movie. */
-    void start() throws IOException {
-        keys.clear();
-        keyBytes = 0;
-        length = frame = rerecords = 0;
-        playing = false;
-        putKey(0, state());
-    }
-
-    /** Chạy 1 khung. Trả về false nếu movie đã phát hết. */
-    boolean step(int live) throws IOException {
-        if (playing) {
-            if (frame >= length) return false;
-            core.run(inputs[frame]);
-        } else {
-            if (frame < length) { // ghi đè từ đây
-                truncate(frame);
-                rerecords++;
-            }
-            append(live);
-            core.run(live);
+    /**
+     * Chạy 1 khung. keep = bước khi đang Pause (lưu lại để -1 Frame).
+     * videoMark = số khung video trước bước này, -1 nếu không quay Frames.
+     * Trả về false khi vừa phát hết log.
+     */
+    boolean step(int live, boolean keep, int videoMark) throws IOException {
+        if (replayPos >= 0 && replayPos >= logSize) {
+            replayPos = -1;
+            return false;
         }
-        frame++;
-        if (frame % KEY_INTERVAL == 0 && !keys.containsKey(frame)) putKey(frame, state());
+        int input = replayPos >= 0 ? log[replayPos] : live;
+        if (keep) remember(videoMark);
+        core.run(input);
+        if (replayPos >= 0) replayPos++;
+        else if (recording) {
+            if (logSize == log.length) log = Arrays.copyOf(log, logSize * 2);
+            log[logSize] = input;
+            logSize++;
+        }
         return true;
     }
 
-    /** Nhảy về một khung đã có trong movie. */
-    void seek(int target) throws IOException {
-        target = Math.max(0, Math.min(target, length));
-        Map.Entry<Integer, byte[]> k = keys.floorEntry(Math.max(0, target - 1)); // chạy ít nhất 1 khung để có hình
-        restore(k.getValue());
-        for (frame = k.getKey(); frame < target; frame++) core.run(inputs[frame]);
+    /** Lùi 1 khung. Trả về videoMark của khung bị hủy, -2 nếu không còn lịch sử. */
+    int back() throws IOException {
+        Step s = history.pollLast();
+        if (s == null) return -2;
+        historyBytes -= s.state.length + s.shot.data.length;
+        restore(s.state);
+        core.show(s.shot);
+        if (recording && s.logSize < logSize) logSize = s.logSize;
+        replayPos = s.replayPos;
+        return s.videoMark;
     }
 
-    /** Từ đầu movie, chế độ chỉ phát. */
-    void replay() throws IOException {
-        seek(0);
-        peek();
-        playing = true;
+    void clearHistory() {
+        history.clear();
+        historyBytes = 0;
     }
 
-    /** Vẽ thử khung kế tiếp để màn hình khớp với trạng thái vừa nạp. */
-    private void peek() throws IOException {
-        byte[] now = core.save();
-        core.run(frame < length ? inputs[frame] : 0);
-        if (now == null || !core.restore(now)) throw new IOException("Core không nạp được trạng thái");
+    void reset() {
+        clearHistory();
+        recording = false;
+        replayPos = -1;
+        core.reset();
     }
 
-    /** Ghi movie (input + trạng thái khung 0). Nếu withState thì kèm trạng thái hiện tại (save slot). */
-    void write(OutputStream os, boolean withState) throws IOException {
+    void forget() {
+        reset0();
+        clearLog();
+    }
+
+    private void reset0() {
+        clearHistory();
+        recording = false;
+        replayPos = -1;
+    }
+
+    void startRec() throws IOException {
+        logState = state();
+        logShot = core.shot();
+        logSize = 0;
+        replayPos = -1;
+        recording = true;
+    }
+
+    void stopRec() { recording = false; }
+
+    void clearLog() {
+        recording = false;
+        replayPos = -1;
+        logSize = 0;
+        logState = null;
+        logShot = null;
+    }
+
+    int[] log() { return Arrays.copyOf(log, logSize); }
+
+    /** Quay về đầu đoạn đã ghi và bắt đầu phát. */
+    boolean replay() throws IOException {
+        if (logState == null || logSize == 0) return false;
+        reset0();
+        restore(logState);
+        core.show(logShot);
+        replayPos = 0;
+        return true;
+    }
+
+    void save(OutputStream os) throws IOException {
+        Pack.Shot s = core.shot();
+        byte[] state = state();
         DataOutputStream out = new DataOutputStream(new BufferedOutputStream(os));
         out.writeInt(MAGIC);
-        out.writeInt(rerecords);
-        int n = withState ? frame : length;
-        out.writeInt(n);
-        for (int i = 0; i < n; i++) out.writeInt(inputs[i]);
-        writeBlob(out, keys.get(0));
-        out.writeBoolean(withState);
-        if (withState) writeBlob(out, state());
+        out.writeInt(s.w);
+        out.writeInt(s.h);
+        out.writeInt(s.data.length);
+        out.write(s.data);
+        out.writeInt(state.length);
+        out.write(state);
         out.flush();
     }
 
-    /** Đọc file do write() tạo. Save slot: nhảy tới trạng thái đã lưu. Movie: phát từ đầu. */
-    void read(InputStream is) throws IOException {
+    /** Nạp slot: dừng Rec (giữ log), xóa lịch sử, hiện đúng ảnh lúc lưu. */
+    void load(InputStream is) throws IOException {
         DataInputStream in = new DataInputStream(new BufferedInputStream(is));
-        if (in.readInt() != MAGIC) throw new IOException("Không phải file PSneo");
-        int rr = in.readInt();
+        Pack.Shot s = readShot(in);
+        byte[] state = blob(in);
+        reset0();
+        restore(state);
+        core.show(s);
+    }
+
+    static Pack.Shot readShot(DataInputStream in) throws IOException {
+        if (in.readInt() != MAGIC) throw new IOException("Không phải save của bản này");
+        int w = in.readInt(), h = in.readInt();
+        if (w <= 0 || h <= 0 || w > 1024 || h > 576) throw new IOException("Save hỏng");
+        return new Pack.Shot(w, h, blob(in));
+    }
+
+    private static byte[] blob(DataInputStream in) throws IOException {
         int n = in.readInt();
-        if (n < 0 || n > 10_000_000) throw new IOException("File hỏng");
-        int[] data = new int[Math.max(4096, n)];
-        for (int i = 0; i < n; i++) data[i] = in.readInt();
-        byte[] first = readBlob(in);
-        boolean withState = in.readBoolean();
-        byte[] current = withState ? readBlob(in) : null;
-
-        // Giữ lại các keyframe còn đúng (cùng mốc đầu, cùng input).
-        int same = 0;
-        if (Arrays.equals(first, keys.get(0)))
-            while (same < n && same < length && data[same] == inputs[same]) same++;
-        else {
-            keys.clear();
-            keyBytes = 0;
-            putKey(0, first);
-        }
-        dropKeysAfter(same);
-        inputs = data;
-        length = n;
-        if (withState) {
-            restore(current);
-            frame = n;
-            rerecords = Math.max(rerecords, rr) + 1;
-            if (!keys.containsKey(n)) putKey(n, current);
-            peek();
-            playing = false;
-        } else {
-            rerecords = rr;
-            replay();
-        }
+        if (n < 0 || n > 64 << 20) throw new IOException("Save hỏng");
+        byte[] b = new byte[n];
+        in.readFully(b);
+        return b;
     }
 
-    private void append(int v) {
-        if (length == inputs.length) inputs = Arrays.copyOf(inputs, length * 2);
-        inputs[length++] = v;
-    }
-
-    private void truncate(int n) {
-        length = n;
-        dropKeysAfter(n);
-    }
-
-    private void dropKeysAfter(int n) {
-        Iterator<byte[]> it = keys.tailMap(n, false).values().iterator();
-        while (it.hasNext()) {
-            keyBytes -= it.next().length;
-            it.remove();
-        }
-    }
-
-    private void putKey(int at, byte[] data) {
-        keys.put(at, data);
-        keyBytes += data.length;
-        while (keyBytes > budget && keys.size() > 2) {
-            // Bỏ keyframe cũ: ưu tiên giữ mốc 0 và mỗi 600 khung.
-            Integer victim = null;
-            for (int k : keys.keySet()) {
-                if (k != 0 && k % 600 != 0 && k != at) { victim = k; break; }
-            }
-            if (victim == null) victim = keys.higherKey(0);
-            keyBytes -= keys.remove(victim).length;
+    private void remember(int videoMark) throws IOException {
+        Step s = new Step();
+        s.state = state();
+        s.shot = core.shot();
+        s.logSize = logSize;
+        s.replayPos = replayPos;
+        s.videoMark = videoMark;
+        history.add(s);
+        historyBytes += s.state.length + s.shot.data.length;
+        while (history.size() > MAX_STEPS || (historyBytes > MAX_BYTES && history.size() > 1)) {
+            Step old = history.removeFirst();
+            historyBytes -= old.state.length + old.shot.data.length;
         }
     }
 
     private byte[] state() throws IOException {
         byte[] raw = core.save();
         if (raw == null) throw new IOException("Core không lưu được trạng thái");
-        Deflater d = new Deflater(Deflater.BEST_SPEED);
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        try (DeflaterOutputStream z = new DeflaterOutputStream(bos, d, 65536)) {
-            z.write(raw);
-        } finally {
-            d.end();
-        }
-        return bos.toByteArray();
+        return Pack.deflate(raw);
     }
 
     private void restore(byte[] packed) throws IOException {
-        InflaterInputStream z = new InflaterInputStream(new ByteArrayInputStream(packed));
-        ByteArrayOutputStream raw = new ByteArrayOutputStream();
-        byte[] buf = new byte[65536];
-        for (int n; (n = z.read(buf)) > 0; ) raw.write(buf, 0, n);
-        if (!core.restore(raw.toByteArray())) throw new IOException("Core không nạp được trạng thái");
-    }
-
-    private static void writeBlob(DataOutputStream out, byte[] b) throws IOException {
-        out.writeInt(b.length);
-        out.write(b);
-    }
-
-    private static byte[] readBlob(DataInputStream in) throws IOException {
-        int n = in.readInt();
-        if (n < 0 || n > 64 << 20) throw new IOException("File hỏng");
-        byte[] b = new byte[n];
-        in.readFully(b);
-        return b;
+        if (!core.restore(Pack.inflate(packed))) throw new IOException("Core không nạp được trạng thái");
     }
 }

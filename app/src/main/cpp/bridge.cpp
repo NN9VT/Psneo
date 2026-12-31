@@ -27,7 +27,7 @@ SYM(retro_init); SYM(retro_deinit); SYM(retro_set_environment); SYM(retro_set_vi
 SYM(retro_set_audio_sample); SYM(retro_set_audio_sample_batch); SYM(retro_set_input_poll);
 SYM(retro_set_input_state); SYM(retro_load_game); SYM(retro_unload_game); SYM(retro_run);
 SYM(retro_serialize_size); SYM(retro_serialize); SYM(retro_unserialize);
-SYM(retro_get_system_av_info); SYM(retro_set_controller_port_device);
+SYM(retro_get_system_av_info); SYM(retro_set_controller_port_device); SYM(retro_reset);
 
 void logCb(retro_log_level, const char *fmt, ...) {
     va_list ap; va_start(ap, fmt);
@@ -124,7 +124,7 @@ JNI(jboolean, load)(JNIEnv *env, jclass, jstring corePath, jstring gamePath, jst
     LOAD(retro_set_audio_sample) LOAD(retro_set_audio_sample_batch) LOAD(retro_set_input_poll)
     LOAD(retro_set_input_state) LOAD(retro_load_game) LOAD(retro_unload_game) LOAD(retro_run)
     LOAD(retro_serialize_size) LOAD(retro_serialize) LOAD(retro_unserialize)
-    LOAD(retro_get_system_av_info) LOAD(retro_set_controller_port_device)
+    LOAD(retro_get_system_av_info) LOAD(retro_set_controller_port_device) LOAD(retro_reset)
     p_retro_set_environment(envCb);
     p_retro_init();
     p_retro_set_video_refresh(videoCb);
@@ -195,4 +195,18 @@ JNI(jboolean, restore)(JNIEnv *env, jclass, jbyteArray state) {
     stateBuf.assign(n > full ? n : full, 0);
     env->GetByteArrayRegion(state, 0, (jsize) n, (jbyte *) stateBuf.data());
     return p_retro_unserialize(stateBuf.data(), stateBuf.size());
+}
+
+JNI(void, reset)(JNIEnv *, jclass) { if (gameLoaded) p_retro_reset(); }
+
+// Đặt lại khung hình sau khi nạp state, để khung trùng kế tiếp không hiện ảnh cũ.
+JNI(void, setVideo)(JNIEnv *env, jclass, jintArray argb, jint w, jint h) {
+    std::vector<jint> in((size_t) w * h);
+    env->GetIntArrayRegion(argb, 0, w * h, in.data());
+    frameW = w; frameH = h;
+    frame.resize(in.size());
+    for (size_t i = 0; i < in.size(); i++) {
+        uint32_t p = (uint32_t) in[i];
+        frame[i] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
+    }
 }

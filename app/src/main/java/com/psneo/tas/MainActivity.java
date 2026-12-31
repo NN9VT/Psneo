@@ -1,14 +1,18 @@
 package com.psneo.tas;
 
 import android.app.*;
-import android.content.Intent;
+import android.content.*;
+import android.graphics.Bitmap;
+import android.graphics.Typeface;
+import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.*;
 import android.provider.Settings;
-import android.view.WindowManager;
-import android.widget.Toast;
+import android.view.*;
+import android.widget.*;
 import java.io.*;
 import java.nio.file.*;
+import java.text.SimpleDateFormat;
 import java.util.*;
 import java.util.function.Consumer;
 
@@ -22,7 +26,7 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         home = new File(Environment.getExternalStorageDirectory(), "PSneoTAS");
-        emu = new Emulator(this::toast);
+        emu = new Emulator(getCacheDir(), this::toast);
         view = new PadView(this, emu);
         view.setFitsSystemWindows(true);
         setContentView(view);
@@ -34,19 +38,13 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         view.releaseAll();
-        emu.running = false;
-        if (emu.game != null)
-            emu.post(e -> { if (e.length > 0) save(file("movies", "autosave-" + emu.game + ".pstas"), false); });
+        emu.post(() -> {
+            if (emu.running) emu.running = false;
+        });
     }
 
     void toast(String s) {
         runOnUiThread(() -> Toast.makeText(this, s, Toast.LENGTH_SHORT).show());
-    }
-
-    private File file(String dir, String name) {
-        File d = new File(home, dir);
-        d.mkdirs();
-        return new File(d, name);
     }
 
     private boolean needStorage() {
@@ -57,6 +55,8 @@ public class MainActivity extends Activity {
         return true;
     }
 
+    // ---------- Game và BIOS ----------
+
     private void browse(File dir, String title, List<String> ext, Consumer<File> done) {
         File[] all = dir.listFiles();
         List<File> files = new ArrayList<>();
@@ -66,8 +66,7 @@ public class MainActivity extends Activity {
                 if (!n.startsWith(".") && (f.isDirectory() || ext.stream().anyMatch(n::endsWith))) files.add(f);
             }
         files.sort(Comparator.comparing((File f) -> !f.isDirectory()).thenComparing(f -> f.getName().toLowerCase(Locale.ROOT)));
-        File root = Environment.getExternalStorageDirectory();
-        boolean up = !dir.equals(root);
+        boolean up = !dir.equals(Environment.getExternalStorageDirectory());
         List<String> names = new ArrayList<>();
         if (up) names.add("⬆ ..");
         for (File f : files) names.add((f.isDirectory() ? "📁 " : "") + f.getName());
@@ -93,7 +92,6 @@ public class MainActivity extends Activity {
         browse(Environment.getExternalStorageDirectory(), "Chọn file BIOS (512 KB)", List.of(".bin", ".rom"), f -> {
             if (f.length() != 512 * 1024) { toast("BIOS PS1 phải đúng 512 KB"); return; }
             try {
-                // Cùng một BIOS cho cả 3 vùng để core luôn tìm thấy.
                 for (String n : new String[]{"scph5500.bin", "scph5501.bin", "scph5502.bin"})
                     Files.copy(f.toPath(), new File(systemDir(), n).toPath(), StandardCopyOption.REPLACE_EXISTING);
                 toast("Đã nạp BIOS");
@@ -108,93 +106,281 @@ public class MainActivity extends Activity {
         if (needStorage()) return;
         if (!hasBios()) { toast("Chọn BIOS trước"); pickBios(); return; }
         browse(Environment.getExternalStorageDirectory(), "Chọn game (.cue / .chd / .pbp)",
-                List.of(".cue", ".chd", ".pbp"), f -> {
-                    String core = getApplicationInfo().nativeLibraryDir + "/libcore.so";
-                    emu.load(core, f, systemDir().getPath());
-                });
+                List.of(".cue", ".chd", ".pbp"), f ->
+                        emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath()));
     }
 
-    private void save(File target, boolean withState) {
-        File tmp = new File(target.getPath() + ".tmp");
-        try {
-            try (OutputStream os = new FileOutputStream(tmp)) { emu.engine.write(os, withState); }
-            Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
-        } catch (IOException ex) {
-            tmp.delete();
-            toast("Không lưu được: " + ex.getMessage());
-        }
+    // ---------- Save slot ----------
+
+    private File slotFile(int slot) {
+        File d = new File(home, "states");
+        d.mkdirs();
+        return new File(d, emu.game + ".slot" + slot);
     }
 
-    private void open(File source) {
-        emu.post(e -> {
-            emu.running = false;
-            try (InputStream is = new FileInputStream(source)) { e.read(is); }
-            emu.refresh();
-        });
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.VERTICAL);
+        l.setPadding(dp(12), dp(8), dp(12), dp(8));
+        return l;
     }
 
-    void saveSlot(int slot) {
-        if (emu.game == null) return;
-        emu.post(e -> {
-            save(file("states", emu.game + "." + slot + ".pstas"), true);
-            toast("Đã lưu slot " + slot);
-        });
-    }
-
-    void loadSlot(int slot) {
-        if (emu.game == null) return;
-        File f = file("states", emu.game + "." + slot + ".pstas");
-        if (f.exists()) open(f);
-        else toast("Slot " + slot + " trống");
-    }
-
-    void chooseSlot(boolean saving, Consumer<Integer> done) {
-        String[] names = new String[8];
-        for (int i = 0; i < 8; i++)
-            names[i] = "Slot " + (i + 1) + (emu.game != null && file("states", emu.game + "." + (i + 1) + ".pstas").exists() ? "  ●" : "");
-        new AlertDialog.Builder(this).setTitle(saving ? "Lưu vào" : "Nạp từ")
-                .setItems(names, (d, i) -> done.accept(i + 1)).show();
-    }
-
-    void menu() {
-        String[] items = {"Lưu movie", "Mở movie", "Phát movie từ đầu", "Tốc độ", "Sửa macro", "Chọn game khác", "Đổi BIOS"};
-        new AlertDialog.Builder(this).setTitle("Movie").setItems(items, (d, i) -> {
-            boolean loaded = emu.game != null;
-            if (i == 0 && loaded) {
-                emu.post(e -> {
-                    String n = emu.game + "-" + System.currentTimeMillis() / 1000 + ".pstas";
-                    save(file("movies", n), false);
-                    toast("Đã lưu " + n);
-                });
-            } else if (i == 1 && loaded) {
-                if (!needStorage()) browse(file("movies", "x").getParentFile(), "Mở movie", List.of(".pstas"), this::open);
-            } else if (i == 2 && loaded) {
-                emu.post(e -> { e.replay(); emu.running = false; emu.refresh(); });
-            } else if (i == 3) {
-                int[] speeds = {100, 50, 25, 10};
-                new AlertDialog.Builder(this).setItems(new String[]{"100%", "50%", "25%", "10%"},
-                        (x, s) -> emu.speed = speeds[s]).show();
-            } else if (i == 4) {
-                new AlertDialog.Builder(this).setItems(new String[]{"Macro 1", "Macro 2", "Macro 3", "Macro 4"},
-                        (x, m) -> editMacro(m)).show();
-            } else if (i == 5) {
-                pickGame();
-            } else if (i == 6) {
-                pickBios();
+    void slots(boolean saving) {
+        if (emu.game == null || needStorage()) return;
+        boolean wasRunning = emu.running;
+        emu.post(() -> emu.running = false); // tạm dừng khi hộp đang mở, không xóa lịch sử -1 Frame
+        LinearLayout list = column();
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle(saving ? "Lưu vào slot" : "Nạp từ slot")
+                .setView(scroll).setNegativeButton("Đóng", null).create();
+        SimpleDateFormat time = new SimpleDateFormat("dd/MM HH:mm:ss", Locale.ROOT);
+        for (int i = 1; i <= 6; i++) {
+            int slot = i;
+            File f = slotFile(slot);
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(0, dp(6), 0, dp(6));
+            ImageView thumb = new ImageView(this);
+            thumb.setBackgroundColor(0xFF000000);
+            TextView label = new TextView(this);
+            label.setPadding(dp(12), 0, 0, 0);
+            label.setText("Slot " + slot + "\nTrống");
+            if (f.exists()) {
+                try (DataInputStream in = new DataInputStream(new BufferedInputStream(new FileInputStream(f)))) {
+                    Pack.Shot s = TasEngine.readShot(in);
+                    thumb.setImageBitmap(Bitmap.createBitmap(s.pixels(), s.w, s.h, Bitmap.Config.ARGB_8888));
+                    thumb.setScaleType(ImageView.ScaleType.FIT_XY);
+                    label.setText(String.format(Locale.ROOT, "Slot %d\n%.1f MB · %s",
+                            slot, f.length() / 1048576.0, time.format(new Date(f.lastModified()))));
+                } catch (IOException ex) {
+                    label.setText("Slot " + slot + "\nFile lỗi");
+                }
             }
-        }).show();
+            row.addView(thumb, new LinearLayout.LayoutParams(dp(96), dp(72)));
+            row.addView(label);
+            row.setOnClickListener(v -> {
+                if (saving) emu.save(slot, f);
+                else if (f.exists()) emu.loadSlot(slot, f);
+                else { toast("Slot trống"); return; }
+                dialog.dismiss();
+            });
+            list.addView(row);
+        }
+        // Chạy sau việc lưu/nạp đã xếp hàng.
+        dialog.setOnDismissListener(d -> emu.post(() -> {
+            if (wasRunning) {
+                emu.engine.clearHistory();
+                emu.running = true;
+            }
+        }));
+        dialog.show();
+    }
+
+    // ---------- Rec và Log ----------
+
+    void toggleRec() {
+        if (emu.engine.recording) emu.startRec(false);
+        else if (emu.engine.logSize > 0)
+            new AlertDialog.Builder(this).setMessage("Ghi mới sẽ xóa " + emu.engine.logSize + " frame đã ghi.")
+                    .setPositiveButton("Ghi mới", (d, w) -> emu.startRec(true))
+                    .setNegativeButton("Hủy", null).show();
+        else emu.startRec(true);
+    }
+
+    void showLog() {
+        emu.post(() -> {
+            int[] log = emu.engine.log();
+            runOnUiThread(() -> logDialog(log));
+        });
+    }
+
+    private android.widget.Button button(LinearLayout row, String text, Runnable action) {
+        android.widget.Button b = new android.widget.Button(this);
+        b.setText(text);
+        b.setAllCaps(false);
+        b.setOnClickListener(v -> action.run());
+        row.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1));
+        return b;
+    }
+
+    private void logDialog(int[] log) {
+        LinearLayout root = column(), tabs = new LinearLayout(this), actions = new LinearLayout(this);
+        TextView text = new TextView(this);
+        text.setTypeface(Typeface.MONOSPACE);
+        text.setTextIsSelectable(true);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(text);
+        int[] port = {0};
+        boolean[] merged = {true};
+        Runnable show = () -> {
+            // Giới hạn để hộp thoại không bị đơ; Copy vẫn lấy đủ.
+            String s = Notation.text(log, port[0], merged[0]);
+            text.setText(s.length() > 30000 ? s.substring(0, 30000) + "\n… (bấm Copy để lấy đủ)" : s);
+            setTitleSafe(port[0]);
+        };
+        android.widget.Button[] mode = new android.widget.Button[1];
+        button(tabs, "P1", () -> { port[0] = 0; show.run(); });
+        button(tabs, "P2", () -> { port[0] = 1; show.run(); });
+        mode[0] = button(tabs, "Từng frame", () -> {
+            merged[0] = !merged[0];
+            mode[0].setText(merged[0] ? "Từng frame" : "Gộp");
+            show.run();
+        });
+        root.addView(tabs);
+        root.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(320)));
+        root.addView(actions);
+        AlertDialog dialog = new AlertDialog.Builder(this).setView(root).create();
+        logTitle = new TextView(this);
+        root.addView(logTitle, 0);
+        button(actions, "Copy", () -> {
+            getSystemService(ClipboardManager.class)
+                    .setPrimaryClip(ClipData.newPlainText("input", Notation.text(log, port[0], merged[0])));
+            toast("Đã copy");
+        });
+        button(actions, "Phát lại", () -> { view.clearHold(); emu.replay(); dialog.dismiss(); });
+        button(actions, "Ghi mới", () -> { emu.startRec(true); dialog.dismiss(); });
+        button(actions, "Xóa", () -> { emu.post(emu.engine::clearLog); dialog.dismiss(); });
+        logFrames = log.length;
+        show.run();
+        dialog.show();
+    }
+
+    private TextView logTitle;
+    private int logFrames;
+
+    private void setTitleSafe(int port) {
+        if (logTitle != null) logTitle.setText("Log input P" + (port + 1) + " · " + logFrames + " frame");
+    }
+
+    // ---------- Macro ----------
+
+    void macros() {
+        new AlertDialog.Builder(this).setTitle("Sửa macro")
+                .setItems(new String[]{"Macro 1", "Macro 2", "Macro 3", "Macro 4"}, (d, m) -> editMacro(m)).show();
     }
 
     void editMacro(int m) {
-        boolean[] on = new boolean[PadView.NAMES.length];
+        int[] ids = {4, 5, 6, 7, 9, 8, 0, 1, 10, 12, 11, 13};
+        String[] names = {"↑", "↓", "←", "→", "△", "○", "✕", "□", "L1", "L2", "R1", "R2"};
+        boolean[] on = new boolean[ids.length];
         int old = view.macro(m);
-        for (int i = 0; i < on.length; i++) on[i] = (old & (1 << PadView.IDS[i])) != 0;
+        for (int i = 0; i < on.length; i++) on[i] = (old & (1 << ids[i])) != 0;
         new AlertDialog.Builder(this).setTitle("Macro " + (m + 1))
-                .setMultiChoiceItems(PadView.NAMES, on, (d, i, c) -> on[i] = c)
+                .setMultiChoiceItems(names, on, (d, i, c) -> on[i] = c)
                 .setPositiveButton("Lưu", (d, w) -> {
                     int mask = 0;
-                    for (int i = 0; i < on.length; i++) if (on[i]) mask |= 1 << PadView.IDS[i];
+                    for (int i = 0; i < on.length; i++) if (on[i]) mask |= 1 << ids[i];
                     view.setMacro(m, mask);
                 }).show();
+    }
+
+    // ---------- Video ----------
+
+    void videoButton() {
+        Video v = emu.video;
+        if (v.active != Video.Mode.NONE) {
+            emu.always(() -> {
+                v.stop();
+                runOnUiThread(this::videoResult);
+            });
+            return;
+        }
+        if (emu.game == null) { videoResult(); return; }
+        List<String> items = new ArrayList<>(List.of("Normal (hình + tiếng, 1x)", "Frames (từng frame, không tiếng)"));
+        if (v.kept != Video.Mode.NONE) items.add("Mở bản quay tạm");
+        new AlertDialog.Builder(this).setTitle("Video").setItems(items.toArray(new String[0]), (d, i) -> {
+            if (i == 2) videoResult();
+            else emu.startVideo(i == 0 ? Video.Mode.NORMAL : Video.Mode.FRAMES);
+        }).show();
+    }
+
+    private File movieFile(String ext) {
+        File d = new File(Environment.getExternalStorageDirectory(), "Movies/PSneoTAS");
+        d.mkdirs();
+        return new File(d, "psneo-" + new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.ROOT).format(new Date()) + ext);
+    }
+
+    private void scan(File f) {
+        MediaScannerConnection.scanFile(this, new String[]{f.getPath()}, null, null);
+        toast("Đã lưu vào Movies/PSneoTAS/" + f.getName());
+    }
+
+    private void videoResult() {
+        Video v = emu.video;
+        Video.Mode mode = v.kept;
+        if (mode == Video.Mode.NONE || isFinishing()) return;
+        LinearLayout root = column(), main = new LinearLayout(this), temp = new LinearLayout(this);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(mode == Video.Mode.NORMAL ? "Xem trước video" : "Xuất Video")
+                .setView(root).setNegativeButton("Đóng", null).create();
+        if (mode == Video.Mode.NORMAL) {
+            VideoView player = new VideoView(this);
+            player.setVideoPath(v.liveFile.getPath());
+            MediaController controls = new MediaController(this);
+            controls.setAnchorView(player);
+            player.setMediaController(controls);
+            player.setOnPreparedListener(mp -> player.start());
+            root.addView(player, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(240)));
+            button(main, "Tải về", () -> {
+                if (needStorage()) return;
+                File out = movieFile(".mp4");
+                try {
+                    Files.copy(v.liveFile.toPath(), out.toPath());
+                    scan(out);
+                } catch (IOException ex) {
+                    toast("Lỗi: " + ex.getMessage());
+                }
+            });
+        } else {
+            TextView info = new TextView(this);
+            info.setText(v.frameCount + " frame. Phóng nét (nearest):");
+            root.addView(info);
+            RadioGroup scales = new RadioGroup(this);
+            scales.setOrientation(RadioGroup.HORIZONTAL);
+            for (int i = 1; i <= 3; i++) {
+                RadioButton r = new RadioButton(this);
+                r.setId(i);
+                r.setText(i + "x   ");
+                scales.addView(r);
+            }
+            scales.check(2);
+            root.addView(scales);
+            button(main, "Xuất MP4", () -> export(".mp4", scales.getCheckedRadioButtonId()));
+            button(main, "Xuất GIF", () -> export(".gif", scales.getCheckedRadioButtonId()));
+        }
+        button(temp, "Quay mới", () -> { dialog.dismiss(); emu.startVideo(mode); });
+        button(temp, "Xóa", () -> { dialog.dismiss(); emu.always(v::discard); });
+        root.addView(main);
+        root.addView(temp);
+        dialog.show();
+    }
+
+    private void export(String ext, int scale) {
+        if (needStorage()) return;
+        ProgressDialog wait = new ProgressDialog(this);
+        wait.setMessage("Đang xuất...");
+        wait.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
+        wait.setCancelable(false);
+        wait.show();
+        File out = movieFile(ext);
+        // Xuất trên luồng giả lập: game tạm đứng, bản tạm không bị sửa giữa chừng.
+        emu.always(() -> {
+            boolean ok = false;
+            try {
+                if (ext.equals(".gif")) emu.video.exportGif(out, scale, n -> runOnUiThread(() -> wait.setProgress(n)));
+                else emu.video.exportMp4(out, scale, n -> runOnUiThread(() -> wait.setProgress(n)));
+                ok = true;
+            } finally {
+                boolean done = ok;
+                if (!done) out.delete();
+                runOnUiThread(() -> {
+                    wait.dismiss();
+                    if (done) scan(out);
+                });
+            }
+        });
     }
 }
