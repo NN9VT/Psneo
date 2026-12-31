@@ -17,6 +17,9 @@ std::string systemDir;
 retro_pixel_format pixFmt = RETRO_PIXEL_FORMAT_0RGB1555;
 std::vector<uint32_t> frame;   // RGBA theo đúng thứ tự byte của ARGB_8888
 unsigned frameW = 0, frameH = 0;
+std::vector<uint32_t> raw;     // hình core xuất ra lần gần nhất (chưa vá)
+std::vector<uint32_t> shown;   // ảnh đã lưu cùng state vừa nạp
+bool patchNext = false;
 std::vector<int16_t> audio;
 uint32_t pads[2] = {0, 0};
 double fps = 60.0, sampleRate = 44100.0;
@@ -84,6 +87,17 @@ void videoCb(const void *data, unsigned w, unsigned h, size_t pitch) {
             out[x] = 0xFF000000u | (b << 16) | (g << 8) | r;
         }
     }
+    // Game interlaced chỉ vẽ lại một nửa số dòng mỗi frame, nửa kia core còn giữ hình
+    // từ trước khi nạp state. Ở frame đầu sau khi nạp, thay các dòng cũ đó bằng ảnh đã lưu.
+    std::vector<uint32_t> fresh = frame;
+    if (patchNext && h > 288 && raw.size() == frame.size() && shown.size() == frame.size()) {
+        for (unsigned y = 0; y < h; y++) {
+            size_t at = (size_t) y * w;
+            if (!memcmp(&fresh[at], &raw[at], w * 4)) memcpy(&frame[at], &shown[at], w * 4);
+        }
+    }
+    patchNext = false;
+    raw.swap(fresh);
 }
 void audioCb(int16_t l, int16_t r) { audio.push_back(l); audio.push_back(r); }
 size_t audioBatchCb(const int16_t *d, size_t n) { audio.insert(audio.end(), d, d + n * 2); return n; }
@@ -99,7 +113,7 @@ void unload() {
     p_retro_deinit();
     dlclose(lib);
     lib = nullptr; gameLoaded = false;
-    frame.clear(); frameW = frameH = 0; audio.clear();
+    frame.clear(); raw.clear(); shown.clear(); patchNext = false; frameW = frameH = 0; audio.clear();
     pixFmt = RETRO_PIXEL_FORMAT_0RGB1555;
 }
 } // namespace
@@ -209,4 +223,6 @@ JNI(void, setVideo)(JNIEnv *env, jclass, jintArray argb, jint w, jint h) {
         uint32_t p = (uint32_t) in[i];
         frame[i] = 0xFF000000u | ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
     }
+    shown = frame;
+    patchNext = true;
 }
