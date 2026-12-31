@@ -79,7 +79,7 @@ final class Emulator extends Thread {
         });
     }
 
-    void load(String core, File file, String systemDir) {
+    void load(String core, File file, String systemDir, File thumbnail) {
         queue.add(() -> {
             unload();
             try {
@@ -92,6 +92,7 @@ final class Emulator extends Thread {
                     ram = Native.ram();
                     game = file.getName().replaceFirst("\\.[^.]+$", "");
                     running = true;
+                    thumb = thumbnail;
                     onLoaded.accept(file);
                 }
             } catch (Exception | OutOfMemoryError ex) {
@@ -101,7 +102,21 @@ final class Emulator extends Thread {
         });
     }
 
+    private File thumb;
+
+    /** Ảnh nhỏ cho thư viện game. */
+    void snapshot() {
+        if (game == null || thumb == null || videoW == 0) return;
+        Bitmap full = Bitmap.createBitmap(pixels(), videoW, videoH, Bitmap.Config.ARGB_8888);
+        try (OutputStream os = new FileOutputStream(thumb)) {
+            Bitmap.createScaledBitmap(full, 168, 126, true).compress(Bitmap.CompressFormat.PNG, 100, os);
+        } catch (IOException e) {
+            thumb.delete();
+        }
+    }
+
     private void unload() {
+        snapshot();
         running = false;
         game = null;
         videoW = videoH = 0;

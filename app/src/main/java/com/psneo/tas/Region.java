@@ -25,6 +25,12 @@ final class Region {
         };
     }
 
+    /** Đời BIOS (ví dụ 4.1 -> 41), 0 nếu không ghi trong file. */
+    static int biosVersion(byte[] rom) {
+        Matcher m = Pattern.compile("System ROM Version (\\d)\\.(\\d)").matcher(new String(rom, StandardCharsets.ISO_8859_1));
+        return m.find() ? Integer.parseInt(m.group(1) + m.group(2)) : 0;
+    }
+
     /** Đọc dòng bản quyền ở đầu đĩa. Chỉ làm được với .cue; .chd và .pbp bị nén. */
     static char ofDisc(File game) {
         if (!game.getName().toLowerCase(Locale.ROOT).endsWith(".cue")) return 0;

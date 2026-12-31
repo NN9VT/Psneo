@@ -40,6 +40,7 @@ public class MainActivity extends Activity {
     protected void onPause() {
         super.onPause();
         view.releaseAll();
+        emu.post(emu::snapshot);
         emu.post(() -> {
             if (emu.running) emu.running = false;
         });
@@ -48,6 +49,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        scanBios(); // nhận file BIOS mới bỏ vào thư mục
         // Đang quay Normal thì nút Pause bị khóa, nên quay lại app là chạy tiếp luôn.
         emu.post(() -> {
             if (emu.video.active == Video.Mode.NORMAL) emu.running = true;
@@ -123,69 +125,74 @@ public class MainActivity extends Activity {
             char r = Region.ofBios(Files.readAllBytes(old.toPath()), "");
             if (r != 0) Files.copy(old.toPath(), biosFile(r).toPath(), StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException ex) {
-            toast("Hãy nạp lại BIOS");
+            toast("Hãy chọn thư mục BIOS");
         }
     }
 
-    /** Chọn file BIOS, tự nhận vùng (không nhận ra mới hỏi), rồi gọi done. */
-    void pickBios() { pickBios(r -> { }); }
+    private File biosFolder() {
+        String path = getSharedPreferences("bios", MODE_PRIVATE).getString("folder", null);
+        return path == null ? null : new File(path);
+    }
 
-    private void pickBios(Consumer<Character> done) {
-        if (needStorage()) return;
-        browse(Environment.getExternalStorageDirectory(), "Chọn file BIOS (512 KB)", List.of(".bin", ".rom"), f -> {
-            if (f.length() != 512 * 1024) { toast("BIOS PS1 phải đúng 512 KB"); return; }
-            try {
+    /** Quét thư mục BIOS đã chọn, mỗi vùng lấy file đời mới nhất. Trả về số file không nhận ra vùng. */
+    private int scanBios() {
+        File dir = biosFolder();
+        if (dir == null || !Environment.isExternalStorageManager()) return 0;
+        File[] files = dir.listFiles();
+        if (files == null) return 0;
+        Arrays.sort(files);
+        Map<Character, byte[]> best = new HashMap<>();
+        int unknown = 0;
+        try {
+            for (File f : files) {
+                if (!f.isFile() || f.length() != 512 * 1024) continue;
                 byte[] rom = Files.readAllBytes(f.toPath());
                 char r = Region.ofBios(rom, f.getName());
-                if (r != 0) storeBios(rom, r, done);
-                else new AlertDialog.Builder(this).setTitle("BIOS này thuộc vùng nào?")
-                        .setItems(new String[]{"Nhật (J)", "Mỹ (U)", "Âu (E)"},
-                                (d, i) -> storeBios(rom, REGIONS.charAt(i), done)).show();
-            } catch (IOException ex) {
-                toast("Lỗi: " + ex.getMessage());
+                if (r == 0) unknown++;
+                else if (!best.containsKey(r) || Region.biosVersion(rom) > Region.biosVersion(best.get(r))) best.put(r, rom);
             }
-        });
-    }
-
-    private void storeBios(byte[] rom, char region, Consumer<Character> done) {
-        try {
-            Files.write(biosFile(region).toPath(), rom);
-            toast("Đã nạp BIOS vùng " + region);
-            view.invalidate();
-            done.accept(region);
+            for (char r : REGIONS.toCharArray()) {
+                if (best.containsKey(r)) Files.write(biosFile(r).toPath(), best.get(r));
+                else biosFile(r).delete();
+            }
         } catch (IOException ex) {
-            toast("Lỗi: " + ex.getMessage());
+            toast("Lỗi đọc BIOS: " + ex.getMessage());
         }
+        view.invalidate();
+        return unknown;
     }
 
-    char biosOf(String game) {
-        return getSharedPreferences("gamebios", MODE_PRIVATE).getString(game, "?").charAt(0);
+    /** Chọn thư mục chứa BIOS, chỉ cần làm một lần. */
+    void pickBios() {
+        if (needStorage()) return;
+        File start = biosFolder();
+        browseFolder(start != null && start.isDirectory() ? start : Environment.getExternalStorageDirectory());
     }
 
-    /** Hỏi BIOS cho một game, nhớ lại rồi gọi then. */
-    private void askBios(String game, String title, Runnable then) {
-        Consumer<Character> use = r -> {
-            getSharedPreferences("gamebios", MODE_PRIVATE).edit().putString(game, String.valueOf(r)).apply();
-            view.invalidate();
-            then.run();
-        };
-        List<String> names = new ArrayList<>();
-        List<Character> keys = new ArrayList<>();
-        for (char r : REGIONS.toCharArray())
-            if (hasBios(r)) {
-                names.add("BIOS " + r);
-                keys.add(r);
+    private void browseFolder(File dir) {
+        File[] all = dir.listFiles();
+        List<File> folders = new ArrayList<>();
+        int found = 0;
+        if (all != null)
+            for (File f : all) {
+                if (f.isDirectory() && !f.getName().startsWith(".")) folders.add(f);
+                else if (f.length() == 512 * 1024) found++;
             }
-        names.add("Nạp file BIOS mới…");
-        new AlertDialog.Builder(this).setTitle(title).setItems(names.toArray(new String[0]), (d, i) -> {
-            if (i < keys.size()) use.accept(keys.get(i));
-            else pickBios(use);
-        }).show();
-    }
-
-    void changeBios(String game) {
-        askBios(game, "BIOS cho " + new File(game).getName(),
-                () -> toast("Áp dụng từ lần mở game tiếp theo"));
+        folders.sort(Comparator.comparing((File f) -> f.getName().toLowerCase(Locale.ROOT)));
+        boolean up = !dir.equals(Environment.getExternalStorageDirectory());
+        List<String> names = new ArrayList<>();
+        if (up) names.add("⬆ ..");
+        for (File f : folders) names.add("📁 " + f.getName());
+        new AlertDialog.Builder(this)
+                .setTitle("Thư mục BIOS: " + dir.getName() + "\n(" + found + " file 512 KB)")
+                .setItems(names.toArray(new String[0]), (d, i) ->
+                        browseFolder(up && i == 0 ? dir.getParentFile() : folders.get(up ? i - 1 : i)))
+                .setPositiveButton("Chọn thư mục này", (d, w) -> {
+                    getSharedPreferences("bios", MODE_PRIVATE).edit().putString("folder", dir.getPath()).apply();
+                    int unknown = scanBios();
+                    toast(biosSummary() + (unknown > 0 ? "\n" + unknown + " file không nhận ra vùng" : ""));
+                })
+                .setNegativeButton("Hủy", null).show();
     }
 
     void pickGame() {
@@ -194,31 +201,38 @@ public class MainActivity extends Activity {
                 List.of(".cue", ".chd", ".pbp"), this::openGame);
     }
 
-    /** Dùng BIOS đã nhớ; lần đầu thì tự nhận theo vùng đĩa, không được mới hỏi. */
-    private void openGame(File f) {
-        String game = f.getPath();
-        char r = biosOf(game);
-        if (r != '?' && hasBios(r)) { boot(f, r); return; }
-        char disc = Region.ofDisc(f);
-        if (disc != 0 && hasBios(disc)) {
-            getSharedPreferences("gamebios", MODE_PRIVATE).edit().putString(game, String.valueOf(disc)).apply();
-            boot(f, disc);
-            return;
-        }
-        String title = disc != 0 ? "Đĩa vùng " + disc + " nhưng chưa có BIOS " + disc : "Chọn BIOS cho game này";
-        askBios(game, title, () -> boot(f, biosOf(game)));
+    private File thumbFile(String game) {
+        File d = new File(getFilesDir(), "thumbs");
+        d.mkdirs();
+        return new File(d, Integer.toHexString(game.hashCode()) + ".png");
     }
 
-    private void boot(File f, char region) {
+    File thumbnail(String game) { return thumbFile(game); }
+
+    /** Đưa BIOS của cả 3 vùng cho core, core tự lấy đúng cái theo đĩa. */
+    private void openGame(File f) {
+        scanBios();
+        char disc = Region.ofDisc(f);
+        if (disc != 0 && !hasBios(disc)) {
+            new AlertDialog.Builder(this)
+                    .setMessage("Game này cần BIOS vùng " + disc + ". Hãy bỏ file vào thư mục BIOS rồi mở lại.")
+                    .setPositiveButton("Chọn thư mục BIOS", (d, w) -> pickBios())
+                    .setNegativeButton("Đóng", null).show();
+            return;
+        }
+        String[] names = {"scph5500.bin", "scph5501.bin", "scph5502.bin"};
         try {
-            // Core chọn tên file theo vùng đĩa, nên đặt cùng BIOS đã chọn vào cả ba tên.
-            for (String n : new String[]{"scph5500.bin", "scph5501.bin", "scph5502.bin"})
-                Files.copy(biosFile(region).toPath(), new File(systemDir(), n).toPath(), StandardCopyOption.REPLACE_EXISTING);
+            for (int i = 0; i < 3; i++) {
+                File target = new File(systemDir(), names[i]);
+                char r = REGIONS.charAt(i);
+                if (hasBios(r)) Files.copy(biosFile(r).toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING);
+                else target.delete();
+            }
         } catch (IOException ex) {
             toast("Lỗi BIOS: " + ex.getMessage());
             return;
         }
-        emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath());
+        emu.load(getApplicationInfo().nativeLibraryDir + "/libcore.so", f, systemDir().getPath(), thumbFile(f.getPath()));
         emu.post(this::applyCheats);
     }
 
@@ -260,7 +274,7 @@ public class MainActivity extends Activity {
         List<String> list = library();
         list.remove(path);
         saveLibrary(list);
-        getSharedPreferences("gamebios", MODE_PRIVATE).edit().remove(path).apply();
+        thumbFile(path).delete();
         toast("Đã xóa khỏi thư viện");
     }
 

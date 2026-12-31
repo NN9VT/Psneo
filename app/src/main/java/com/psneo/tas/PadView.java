@@ -12,7 +12,7 @@ import java.util.*;
 
 /** Toàn bộ giao diện, vẽ trên khung thiết kế rộng 1080; cuộn dọc được nếu màn hình thấp. */
 final class PadView extends View {
-    private static final int LIBRARY_TOP = 1875, ROWS_TOP = 1955, ROW = 112, BIOS_LEFT = 880;
+    private static final int LIBRARY_TOP = 1875, ROWS_TOP = 1955, ROW = 150;
     private static final int BG = 0xFF0E1015, CARD = 0xFF171A22, LINE = 0xFF343946,
             TEXT = 0xFFE2E6EE, DIM = 0xFF8D98AC, ORANGE = 0xFFFF6A00, GREEN = 0xFF10C98F,
             SKY = 0xFF8ED4F5, RED = 0xFFE5354F;
@@ -204,8 +204,7 @@ final class PadView extends View {
                 tapY = e.getY(i);
                 heldSince = SystemClock.uptimeMillis();
                 heldGame = gameAt(designX(tapX), designY(tapY));
-                if (heldGame != null && designX(tapX) <= BIOS_LEFT) postDelayed(deleteGame, RESET_HOLD);
-                else heldGame = null;
+                if (heldGame != null) postDelayed(deleteGame, RESET_HOLD);
             }
             if (!press(id, designX(e.getX(i)), designY(e.getY(i))) && scrollPointer < 0) {
                 scrollPointer = id;
@@ -333,9 +332,20 @@ final class PadView extends View {
 
     private void tapLibrary(float x, float y) {
         String game = gameAt(x, y);
-        if (game == null) return;
-        if (x > BIOS_LEFT) app.changeBios(game);
-        else app.playFromLibrary(game);
+        if (game != null) app.playFromLibrary(game);
+    }
+
+    private final Map<String, Bitmap> thumbs = new HashMap<>();
+    private final Map<String, Long> thumbTimes = new HashMap<>();
+
+    private Bitmap thumb(String game) {
+        java.io.File f = app.thumbnail(game);
+        long time = f.lastModified();
+        if (!Long.valueOf(time).equals(thumbTimes.get(game))) {
+            thumbTimes.put(game, time);
+            thumbs.put(game, time == 0 ? null : BitmapFactory.decodeFile(f.getPath()));
+        }
+        return thumbs.get(game);
     }
 
     private void drawLibrary(Canvas c) {
@@ -349,19 +359,23 @@ final class PadView extends View {
             String name = new java.io.File(path).getName().replaceFirst("\\.[^.]+$", "");
             boolean current = name.equals(emu.game);
             box(c, new RectF(30, top, 1052, top + ROW - 12), CARD, LINE, 24);
+            RectF picture = new RectF(42, top + 9, 202, top + ROW - 21);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xFF000000);
+            c.drawRect(picture, p);
+            Bitmap image = thumb(path);
+            if (image != null) c.drawBitmap(image, null, picture, bmp);
             p.setTextSize(36);
-            int fit = p.breakText(name, true, 800, null);
+            int fit = p.breakText(name, true, 790, null);
             if (fit < name.length()) name = name.substring(0, Math.max(0, fit - 1)) + "…";
             p.setColor(current ? ORANGE : TEXT);
             p.setTextAlign(Paint.Align.LEFT);
-            c.drawText(name, 62, top + 63, p);
-            box(c, new RectF(BIOS_LEFT + 10, top + 18, 1032, top + ROW - 30), BG, LINE, 18);
-            text(c, "BIOS " + app.biosOf(path), (BIOS_LEFT + 1042) / 2f, top + 50, 30, DIM);
+            c.drawText(name, 232, top + 82, p);
             if (path.equals(heldGame)) {
                 float part = Math.min(1f, (SystemClock.uptimeMillis() - heldSince) / (float) RESET_HOLD);
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(RED);
-                c.drawRect(48, top + ROW - 24, 48 + (BIOS_LEFT - 60) * part, top + ROW - 16, p);
+                c.drawRect(232, top + ROW - 34, 232 + 790 * part, top + ROW - 24, p);
                 postInvalidateOnAnimation();
             }
         }
@@ -485,7 +499,7 @@ final class PadView extends View {
             text(c, "Nạp game và BIOS", 540, 520, 46, TEXT);
             box(c, new RectF(350, 590, 730, 690), ORANGE, ORANGE, 30);
             text(c, "Chọn game", 540, 640, 42, BG);
-            text(c, app.hasBios() ? app.biosSummary() + "  (chạm để nạp)" : "Chạm vào đây để chọn BIOS", 540, 760, 36,
+            text(c, app.hasBios() ? app.biosSummary() + "  (chạm để đổi thư mục)" : "Chạm để chọn thư mục BIOS", 540, 760, 36,
                     app.hasBios() ? GREEN : DIM);
         }
 
