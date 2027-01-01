@@ -228,8 +228,22 @@ final class Emulator extends Thread {
         return px;
     }
 
+    private Bitmap recording;
+
+    /** Hình đưa vào video: theo mục Khử sọc trong menu CRT (Scale2x thì không áp dụng). */
+    private int[] recordPixels() {
+        if (!deinterlace) return pixels();
+        if (recording == null) recording = Bitmap.createBitmap(1408, 1152, Bitmap.Config.ARGB_8888);
+        int size = Native.filtered(recording, true, false);
+        int w = size >> 16, h = size & 0xFFFF;
+        if (w != videoW || h != videoH) return pixels();
+        int[] px = new int[w * h];
+        recording.getPixels(px, 0, w, 0, 0, w, h);
+        return px;
+    }
+
     private void capture(short[] pcm) throws IOException {
-        if (video.active == Video.Mode.FRAMES && videoW > 0) video.capture(pixels(), videoW, videoH, pcm);
+        if (video.active == Video.Mode.FRAMES && videoW > 0) video.capture(recordPixels(), videoW, videoH, pcm);
     }
 
     private void refresh() {
@@ -330,7 +344,7 @@ final class Emulator extends Thread {
         short[] pcm = Native.audio();
         if (sound && !fast) writeAudio(pcm);
         capture(pcm);
-        if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(pixels(), videoW, videoH, pcm);
+        if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(recordPixels(), videoW, videoH, pcm);
         count++;
         long now = System.nanoTime();
         if (now - mark >= 1_000_000_000L) {

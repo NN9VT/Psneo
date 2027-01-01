@@ -95,17 +95,20 @@ void videoCb(const void *data, unsigned w, unsigned h, size_t pitch) {
     // Game interlaced chỉ vẽ lại một nửa số dòng mỗi frame, nửa kia core còn giữ hình
     // từ trước khi nạp state. Ở frame đầu sau khi nạp, thay các dòng cũ đó bằng ảnh đã lưu.
     std::vector<uint32_t> fresh = frame;
+    bool patched = false;
     if (patchNext && h > 288 * upscale && raw.size() == frame.size() && shown.size() == frame.size()) {
         for (unsigned y = 0; y < h; y++) {
             size_t at = (size_t) y * w;
             if (!memcmp(&fresh[at], &raw[at], w * 4)) memcpy(&frame[at], &shown[at], w * 4);
         }
+        patched = true;
     }
+    // patched: khung liền trước đúng là ảnh đã lưu, không phải hình core xuất trước lúc nạp.
     patchNext = false;
     // Hơn 288 dòng gốc nghĩa là game đang chạy xen kẽ.
     if (wantClean && h > 288 * upscale && raw.size() == fresh.size()) {
         clean.resize(frame.size());
-        deinterlace(frame.data(), raw.data(), clean.data(), w, h, upscale);
+        deinterlace(frame.data(), patched ? shown.data() : raw.data(), clean.data(), w, h, upscale);
     } else clean.clear();
     raw.swap(fresh);
 }
