@@ -2,11 +2,16 @@ package com.psneo.tas;
 
 import android.graphics.Bitmap;
 import android.media.*;
+import android.os.Build;
+import android.os.Handler;
+import android.os.HandlerThread;
+import android.view.Choreographer;
 import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.file.*;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
 
 /** Luồng giả lập: chỉ luồng này được gọi vào core, TasEngine và phần ghi hình. */
@@ -46,7 +51,6 @@ final class Emulator extends Thread {
     volatile boolean fast;
     volatile int frameSeq, audioFaults; // cho bộ đo nhịp
     private int underruns;
-    double fps() { return fps; }
     volatile int fastFactor; // 0 = nhanh hết mức
     volatile List<int[][]> cheats = List.of(); // các cheat đang bật
     private ByteBuffer ram;
@@ -56,6 +60,9 @@ final class Emulator extends Thread {
     private final Consumer<String> error;
     private final LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
     private AudioTrack track;
+    private int written, target, synced;
+    private final Resampler resampler = new Resampler();
+    volatile float refreshHz = 60;
     private volatile double fps = 60;
     private int rate = 44100;
 
@@ -240,22 +247,122 @@ final class Emulator extends Thread {
     private void openAudio() {
         if (track != null) track.release();
         int min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_STEREO, AudioFormat.ENCODING_PCM_16BIT);
+        target = Math.max(min / 4, rate * 6 / 100); // giữ sẵn khoảng 60 ms tiếng
         track = new AudioTrack.Builder()
                 .setAudioFormat(new AudioFormat.Builder().setSampleRate(rate)
                         .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                         .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO).build())
-                .setBufferSizeInBytes(min * 3).build();
+                .setBufferSizeInBytes(target * 2 * 4).build();
+        if (Build.VERSION.SDK_INT >= 31) track.setStartThresholdInFrames(target / 2);
+        written = 0;
         track.play();
+    }
+
+    private void writeAudio(short[] pcm) {
+        int queued = written - track.getPlaybackHeadPosition();
+        if (queued < target / 4) { // vừa Pause / tua / tắt tiếng xong: lót im lặng cho đầy lại
+            short[] silence = new short[Math.max(0, target - queued) * 2];
+            int put = track.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
+            written += Math.max(0, put) / 2;
+            queued = target;
+            underruns = track.getUnderrunCount();
+        }
+        // Màn hình nhanh / chậm hơn game chút thì co tiếng theo, và chỉnh thêm tối đa 0.5% để bộ đệm quanh mức giữ sẵn.
+        double base = synced > 0 ? refreshHz / synced / fps : 1;
+        double fill = Math.max(-1, Math.min(1, (queued - target) / (double) target));
+        short[] out = resampler.process(pcm, base * (1 + 0.005 * fill));
+        int put = track.write(out, 0, out.length, AudioTrack.WRITE_NON_BLOCKING);
+        written += Math.max(0, put) / 2;
+        // Đếm lỗi tiếng: bộ đệm đầy (mất mẫu) hoặc bị cạn.
+        if (put < out.length) audioFaults++;
+        int now = track.getUnderrunCount();
+        if (now > underruns) audioFaults += now - underruns;
+        underruns = now;
+    }
+
+    // ---------- Nhịp quét màn hình ----------
+
+    private final Runnable tick = () -> { };
+    private final AtomicBoolean ticking = new AtomicBoolean(), tickPending = new AtomicBoolean();
+    private Handler vsync;
+
+    private final Choreographer.FrameCallback onVsync = new Choreographer.FrameCallback() {
+        @Override
+        public void doFrame(long time) {
+            if (!Emulator.this.running || fast) {
+                ticking.set(false);
+                return;
+            }
+            if (tickPending.compareAndSet(false, true)) queue.add(tick);
+            Choreographer.getInstance().postFrameCallback(this);
+        }
+    };
+
+    private void startTicks() {
+        if (vsync == null) {
+            HandlerThread t = new HandlerThread("vsync", android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
+            t.start();
+            vsync = new Handler(t.getLooper());
+        }
+        if (ticking.compareAndSet(false, true))
+            vsync.post(() -> Choreographer.getInstance().postFrameCallback(onVsync));
+    }
+
+    /** Khoảng cách mong đợi giữa hai khung game (ms). */
+    double period() {
+        int n = Resampler.divider(refreshHz, fps);
+        return n > 0 ? 1000.0 * n / refreshHz : 1000 / fps;
+    }
+
+    private long mark = System.nanoTime();
+    private int count;
+
+    private void frame() throws Exception {
+        if (!engine.step(liveInput, false, -1)) {
+            running = false;
+            error.accept("Đã phát hết");
+            onChange.run();
+            return;
+        }
+        short[] pcm = Native.audio();
+        if (sound && !fast) writeAudio(pcm);
+        capture(pcm);
+        if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(pixels(), videoW, videoH, pcm);
+        count++;
+        long now = System.nanoTime();
+        if (now - mark >= 1_000_000_000L) {
+            measured = (int) Math.round(count * 1e9 / (now - mark));
+            mark = now;
+            count = 0;
+        }
     }
 
     @Override
     public void run() {
         android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_URGENT_DISPLAY);
-        long mark = System.nanoTime(), next = mark;
-        int count = 0;
+        long next = System.nanoTime();
+        int ticks = 0;
         while (true) {
             try {
-                Runnable r = running && game != null ? queue.poll() : queue.take();
+                boolean active = running && game != null;
+                // > 0: chạy theo nhịp quét màn hình. 0: canh bằng đồng hồ (tua nhanh, hoặc màn không khớp).
+                synced = active && !fast ? Resampler.divider(refreshHz, fps) : 0;
+                Runnable r;
+                if (!active) r = queue.take();
+                else if (synced > 0) {
+                    startTicks();
+                    r = queue.poll(100, TimeUnit.MILLISECONDS);
+                    if (r == null) continue;
+                } else r = queue.poll();
+                if (r == tick) {
+                    tickPending.set(false);
+                    if (synced > 0 && ++ticks >= synced) {
+                        ticks = 0;
+                        frame();
+                        next = System.nanoTime();
+                    }
+                    continue;
+                }
                 if (r != null) {
                     r.run();
                     if (!running) next = System.nanoTime();
@@ -263,29 +370,8 @@ final class Emulator extends Thread {
                 }
                 long wait = next - System.nanoTime();
                 if (wait > 0) { Thread.sleep(Math.min(wait / 1_000_000, 4)); continue; }
-                if (!engine.step(liveInput, false, -1)) {
-                    running = false;
-                    error.accept("Đã phát hết");
-                    onChange.run();
-                    continue;
-                }
-                short[] pcm = Native.audio();
-                if (sound && !fast) {
-                    // Đếm lỗi tiếng: bộ đệm đầy (mất mẫu) hoặc bị cạn.
-                    if (track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING) < pcm.length) audioFaults++;
-                    int now = track.getUnderrunCount();
-                    if (now > underruns) audioFaults += now - underruns;
-                    underruns = now;
-                }
-                capture(pcm);
-                if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(pixels(), videoW, videoH, pcm);
-                count++;
+                frame();
                 long now = System.nanoTime();
-                if (now - mark >= 1_000_000_000L) {
-                    measured = (int) Math.round(count * 1e9 / (now - mark));
-                    mark = now;
-                    count = 0;
-                }
                 if (fast && fastFactor == 0) next = now;
                 else next = Math.max(next + (long) (1e9 / fps / (fast ? fastFactor : 1)), now - 100_000_000);
             } catch (InterruptedException ex) {

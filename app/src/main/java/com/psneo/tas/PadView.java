@@ -466,12 +466,13 @@ final class PadView extends View {
         Video v = emu.video;
 
         // Bộ đo nhịp: bắt đầu lại mỗi lần chạy tiếp, Pause thì giữ nguyên số để đọc.
+        emu.refreshHz = getDisplay().getRefreshRate();
         boolean playing = emu.game != null && emu.running && !emu.fast;
         if (playing && !wasRunning) pacing.reset();
         wasRunning = playing;
         if (playing) {
             synchronized (emu.screen) {
-                pacing.shown(emu.frameSeq, getDrawingTime(), 1000 / emu.fps());
+                pacing.shown(emu.frameSeq, getDrawingTime(), emu.period());
             }
         }
         if (emu.game == null || pacing.total == 0) text(c, "PSneo TAS · Beetle PSX", 540, 40, 36, DIM);
