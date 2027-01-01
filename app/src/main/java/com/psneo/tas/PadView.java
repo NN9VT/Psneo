@@ -321,7 +321,7 @@ final class PadView extends View {
                     longDone = true;
                     scanStart = 0;
                     app.getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(60, 80));
-                    down.values().removeIf(x -> x.key.equals("scan"));
+                    down.values().removeIf(other -> other.key.equals("scan"));
                     filterMenu();
                 };
                 postDelayed(repeat, RESET_HOLD);
