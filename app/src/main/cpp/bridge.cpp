@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 #include "libretro.h"
+#include "filters.h"
 
 namespace {
 void *lib = nullptr;
@@ -20,6 +21,9 @@ unsigned frameW = 0, frameH = 0;
 std::vector<uint32_t> raw;     // hình core xuất ra lần gần nhất (chưa vá)
 std::vector<uint32_t> shown;   // ảnh đã lưu cùng state vừa nạp
 bool patchNext = false;
+std::vector<uint32_t> clean;   // hình đã khử sọc, chỉ để hiển thị
+bool wantClean = false;
+unsigned upscale = 1;          // hệ số độ phân giải nội bộ: 1 hoặc 2
 std::vector<int16_t> audio;
 uint32_t pads[2] = {0, 0};
 double fps = 60.0, sampleRate = 44100.0;
@@ -40,6 +44,7 @@ void logCb(retro_log_level, const char *fmt, ...) {
 
 // Các tùy chọn ép cố định. Tùy chọn khác để core tự dùng mặc định.
 const char *option(const char *key) {
+    if (!strcmp(key, "beetle_psx_internal_resolution")) return upscale == 2 ? "2x" : "1x(native)";
     if (!strcmp(key, "beetle_psx_use_mednafen_memcard0_method")) return "libretro";
     if (!strcmp(key, "beetle_psx_enable_memcard1")) return "disabled";
     return nullptr;
@@ -90,13 +95,18 @@ void videoCb(const void *data, unsigned w, unsigned h, size_t pitch) {
     // Game interlaced chỉ vẽ lại một nửa số dòng mỗi frame, nửa kia core còn giữ hình
     // từ trước khi nạp state. Ở frame đầu sau khi nạp, thay các dòng cũ đó bằng ảnh đã lưu.
     std::vector<uint32_t> fresh = frame;
-    if (patchNext && h > 288 && raw.size() == frame.size() && shown.size() == frame.size()) {
+    if (patchNext && h > 288 * upscale && raw.size() == frame.size() && shown.size() == frame.size()) {
         for (unsigned y = 0; y < h; y++) {
             size_t at = (size_t) y * w;
             if (!memcmp(&fresh[at], &raw[at], w * 4)) memcpy(&frame[at], &shown[at], w * 4);
         }
     }
     patchNext = false;
+    // Hơn 288 dòng gốc nghĩa là game đang chạy xen kẽ.
+    if (wantClean && h > 288 * upscale && raw.size() == fresh.size()) {
+        clean.resize(frame.size());
+        deinterlace(frame.data(), raw.data(), clean.data(), w, h, upscale);
+    } else clean.clear();
     raw.swap(fresh);
 }
 void audioCb(int16_t l, int16_t r) { audio.push_back(l); audio.push_back(r); }
@@ -113,7 +123,7 @@ void unload() {
     p_retro_deinit();
     dlclose(lib);
     lib = nullptr; gameLoaded = false;
-    frame.clear(); raw.clear(); shown.clear(); patchNext = false; frameW = frameH = 0; audio.clear();
+    frame.clear(); raw.clear(); shown.clear(); clean.clear(); patchNext = false; frameW = frameH = 0; audio.clear();
     pixFmt = RETRO_PIXEL_FORMAT_0RGB1555;
 }
 } // namespace
@@ -225,6 +235,7 @@ JNI(void, setVideo)(JNIEnv *env, jclass, jintArray argb, jint w, jint h) {
     }
     shown = frame;
     patchNext = true;
+    clean.clear();
 }
 
 // RAM chính của PS1 để áp cheat.
@@ -233,4 +244,26 @@ JNI(jobject, ram)(JNIEnv *env, jclass) {
     void *data = p_retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM);
     size_t n = p_retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM);
     return data && n ? env->NewDirectByteBuffer(data, (jlong) n) : nullptr;
+}
+
+JNI(void, setScale)(JNIEnv *, jclass, jint s) { upscale = s == 2 ? 2 : 1; }
+
+// Chép hình đã qua bộ lọc vào bitmap hiển thị, trả về (w << 16 | h).
+JNI(jint, filtered)(JNIEnv *env, jclass, jobject bitmap, jboolean deint, jboolean smooth) {
+    wantClean = deint;
+    AndroidBitmapInfo bi; void *px;
+    if (frame.empty() || AndroidBitmap_getInfo(env, bitmap, &bi)) return 0;
+    const uint32_t *src = deint && clean.size() == frame.size() ? clean.data() : frame.data();
+    unsigned w = frameW, h = frameH;
+    std::vector<uint32_t> big;
+    if (smooth && w * 2 <= bi.width && h * 2 <= bi.height) {
+        big.resize((size_t) w * h * 4);
+        scale2x(src, big.data(), w, h);
+        src = big.data(); w *= 2; h *= 2;
+    }
+    if (w > bi.width || h > bi.height || AndroidBitmap_lockPixels(env, bitmap, &px)) return 0;
+    for (unsigned y = 0; y < h; y++)
+        memcpy((uint8_t *) px + y * bi.stride, src + (size_t) y * w, w * 4);
+    AndroidBitmap_unlockPixels(env, bitmap);
+    return (jint) ((w << 16) | h);
 }

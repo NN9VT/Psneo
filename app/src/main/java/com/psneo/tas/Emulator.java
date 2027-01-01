@@ -18,7 +18,12 @@ import java.util.function.Consumer;
 final class Emulator extends Thread {
     interface Task { void run() throws Exception; }
 
-    final Bitmap screen = Bitmap.createBitmap(1024, 576, Bitmap.Config.ARGB_8888);
+    final Bitmap screen = Bitmap.createBitmap(1408, 1152, Bitmap.Config.ARGB_8888);
+    /** Bản đã qua bộ lọc, chỉ dùng để vẽ. Ảnh save và video lấy từ screen. */
+    final Bitmap view = Bitmap.createBitmap(1408, 1152, Bitmap.Config.ARGB_8888);
+    volatile int viewW, viewH; // 0 = không lọc, vẽ thẳng screen
+    volatile boolean deinterlace, scale2x, highRes;
+    private int scale = 1; // độ phân giải của game đang chạy
     final TasEngine engine = new TasEngine(new TasEngine.Core() {
         public void run(int input) {
             Native.run(input);
@@ -39,6 +44,7 @@ final class Emulator extends Thread {
                     videoH = s.h;
                 }
                 Native.setVideo(px, s.w, s.h);
+                filter();
                 onChange.run();
             } catch (IOException e) {
                 fail(e);
@@ -49,8 +55,6 @@ final class Emulator extends Thread {
     volatile int videoW, videoH, measured, liveInput;
     volatile boolean running, sound = true;
     volatile boolean fast;
-    volatile int frameSeq, audioFaults; // cho bộ đo nhịp
-    private int underruns;
     volatile int fastFactor; // 0 = nhanh hết mức
     volatile List<int[][]> cheats = List.of(); // các cheat đang bật
     private ByteBuffer ram;
@@ -93,13 +97,14 @@ final class Emulator extends Thread {
         queue.add(() -> {
             unload();
             try {
+                scale = highRes ? 2 : 1;
+                Native.setScale(scale);
                 if (!Native.load(core, file.getPath(), systemDir)) {
                     error.accept("Không mở được game. Kiểm tra file .cue/.bin và BIOS.");
                 } else {
                     fps = Native.fps();
                     rate = Native.sampleRate();
                     openAudio();
-                    audioFaults = underruns = 0;
                     ram = Native.ram();
                     game = file.getName().replaceFirst("\\.[^.]+$", "");
                     running = true;
@@ -130,7 +135,7 @@ final class Emulator extends Thread {
         snapshot();
         running = false;
         game = null;
-        videoW = videoH = 0;
+        videoW = videoH = viewW = viewH = 0;
         engine.forget();
         fast = false;
         ram = null;
@@ -148,11 +153,7 @@ final class Emulator extends Thread {
 
     void togglePause() {
         post(() -> {
-            if (!running) {
-                engine.clearHistory();
-                audioFaults = 0;
-                underruns = track.getUnderrunCount();
-            }
+            if (!running) engine.clearHistory();
             else fast = false;
             running = !running;
         });
@@ -210,7 +211,8 @@ final class Emulator extends Thread {
     void startVideo(Video.Mode mode) {
         post(() -> {
             if (videoW == 0) throw new IOException("Chưa có hình");
-            video.start(mode, videoW, videoH, fps, rate);
+            // Normal luôn quay ở độ phân giải gốc cho nhẹ.
+            video.start(mode, videoW / scale, videoH / scale, fps, rate);
             if (mode == Video.Mode.NORMAL) { // quay Normal thì game chạy bình thường, không Pause / tua
                 engine.clearHistory();
                 fast = false;
@@ -234,9 +236,22 @@ final class Emulator extends Thread {
         synchronized (screen) {
             int size = Native.video(screen);
             if (size != 0) { videoW = size >> 16; videoH = size & 0xFFFF; }
-            frameSeq++;
+            filter();
         }
         onChange.run();
+    }
+
+    private void filter() {
+        int size = deinterlace || scale2x ? Native.filtered(view, deinterlace, scale2x) : 0;
+        viewW = size >> 16;
+        viewH = size & 0xFFFF;
+    }
+
+    /** Vẽ lại sau khi đổi bộ lọc lúc đang Pause. */
+    void refilter() {
+        post(() -> {
+            synchronized (screen) { filter(); }
+        });
     }
 
     private void fail(Throwable ex) {
@@ -265,7 +280,6 @@ final class Emulator extends Thread {
             int put = track.write(silence, 0, silence.length, AudioTrack.WRITE_NON_BLOCKING);
             written += Math.max(0, put) / 2;
             queued = target;
-            underruns = track.getUnderrunCount();
         }
         // Màn hình nhanh / chậm hơn game chút thì co tiếng theo, và chỉnh thêm tối đa 0.5% để bộ đệm quanh mức giữ sẵn.
         double base = synced > 0 ? refreshHz / synced / fps : 1;
@@ -273,11 +287,6 @@ final class Emulator extends Thread {
         short[] out = resampler.process(pcm, base * (1 + 0.005 * fill));
         int put = track.write(out, 0, out.length, AudioTrack.WRITE_NON_BLOCKING);
         written += Math.max(0, put) / 2;
-        // Đếm lỗi tiếng: bộ đệm đầy (mất mẫu) hoặc bị cạn.
-        if (put < out.length) audioFaults++;
-        int now = track.getUnderrunCount();
-        if (now > underruns) audioFaults += now - underruns;
-        underruns = now;
     }
 
     // ---------- Nhịp quét màn hình ----------
@@ -306,12 +315,6 @@ final class Emulator extends Thread {
         }
         if (ticking.compareAndSet(false, true))
             vsync.post(() -> Choreographer.getInstance().postFrameCallback(onVsync));
-    }
-
-    /** Khoảng cách mong đợi giữa hai khung game (ms). */
-    double period() {
-        int n = Resampler.divider(refreshHz, fps);
-        return n > 0 ? 1000.0 * n / refreshHz : 1000 / fps;
     }
 
     private long mark = System.nanoTime();

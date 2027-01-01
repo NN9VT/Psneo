@@ -13,6 +13,7 @@ Mỗi lần code được đẩy lên nhánh `main`, GitHub Actions build APK v�
 - ⏩ Tua nhanh: chạm để bật / tắt, giữ để chọn tốc độ.
 - Cheat: mã GameShark, loại 30, 80, D0–D3, E0–E3, 10, 11, 20, 21, 50.
 - Hold: khi Pause, bấm đúp nút hoặc hướng để giữ / thả.
+- Nút CRT: chạm để bật / tắt sọc CRT, đè 3 giây mở bộ lọc (Scale2x, khử sọc, độ phân giải 2x).
 - Rec: ghi input theo numpad notation. Video: Normal (hình + tiếng) hoặc Frames (MP4 có tiếng, GIF không tiếng).
 - Video xuất ra nằm ở `Movies/PSneoTAS/`.
 

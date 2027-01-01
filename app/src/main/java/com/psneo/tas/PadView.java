@@ -46,8 +46,7 @@ final class PadView extends View {
     private boolean longDone;
     private int tapPointer = -1; // chạm vào thư viện: nhấc tay không kéo thì mới tính là bấm
     private float tapX, tapY;
-    private final Pacing pacing = new Pacing();
-    private boolean wasRunning;
+    private long scanStart;
     private String heldGame; // game đang bị đè trong thư viện
     private long heldSince;
     private final Runnable deleteGame;
@@ -65,6 +64,9 @@ final class PadView extends View {
         scroller = new OverScroller(app);
         prefs = app.getSharedPreferences("pad", Context.MODE_PRIVATE);
         scanlines = prefs.getBoolean("scanlines", false);
+        emu.scale2x = prefs.getBoolean("scale2x", false);
+        emu.deinterlace = prefs.getBoolean("deinterlace", false);
+        emu.highRes = prefs.getBoolean("highRes", false);
         exitGame = () -> { // giữ Reset đủ 3 giây: tắt hẳn game
             resetStart = 0;
             app.getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(60, 80));
@@ -127,7 +129,7 @@ final class PadView extends View {
         down.clear();
         stick.clear();
         stopRepeat();
-        resetStart = 0;
+        resetStart = scanStart = 0;
         removeCallbacks(exitGame);
         cancelDelete();
         update();
@@ -311,6 +313,18 @@ final class PadView extends View {
                 stopRepeat();
                 repeat = () -> { longDone = true; app.fastSpeed(); };
                 postDelayed(repeat, 500);
+            } else if (b.key.equals("scan")) {
+                longDone = false;
+                stopRepeat();
+                scanStart = SystemClock.uptimeMillis();
+                repeat = () -> { // đè đủ 3 giây: mở menu bộ lọc
+                    longDone = true;
+                    scanStart = 0;
+                    app.getSystemService(Vibrator.class).vibrate(VibrationEffect.createOneShot(60, 80));
+                    down.values().removeIf(x -> x.key.equals("scan"));
+                    filterMenu();
+                };
+                postDelayed(repeat, RESET_HOLD);
             } else if (b.key.equals("reset")) {
                 resetStart = SystemClock.uptimeMillis();
                 postDelayed(exitGame, RESET_HOLD);
@@ -383,6 +397,22 @@ final class PadView extends View {
         }
     }
 
+    private void filterMenu() {
+        boolean[] on = {emu.scale2x, emu.deinterlace, emu.highRes};
+        String[] keys = {"scale2x", "deinterlace", "highRes"};
+        new android.app.AlertDialog.Builder(app).setTitle("Bộ lọc hình")
+                .setMultiChoiceItems(new String[]{"Bo cạnh (Scale2x)", "Khử sọc", "Độ phân giải 2x (mở lại game)"}, on,
+                        (d, i, checked) -> {
+                            prefs.edit().putBoolean(keys[i], checked).apply();
+                            if (i == 0) emu.scale2x = checked;
+                            else if (i == 1) emu.deinterlace = checked;
+                            else emu.highRes = checked;
+                            emu.refilter();
+                        })
+                .setPositiveButton("Xong", null).show();
+        releaseAll();
+    }
+
     private void startRepeat(boolean forward) {
         stopRepeat();
         repeat = new Runnable() {
@@ -426,8 +456,12 @@ final class PadView extends View {
             case "log" -> app.showLog();
             case "video" -> app.videoButton();
             case "scan" -> {
-                scanlines = !scanlines;
-                prefs.edit().putBoolean("scanlines", scanlines).apply();
+                stopRepeat();
+                if (!longDone && SystemClock.uptimeMillis() - scanStart < 500) {
+                    scanlines = !scanlines;
+                    prefs.edit().putBoolean("scanlines", scanlines).apply();
+                }
+                scanStart = 0;
             }
             case "sound" -> emu.sound = !emu.sound;
             case "macros" -> app.macros();
@@ -465,19 +499,8 @@ final class PadView extends View {
         TasEngine t = emu.engine;
         Video v = emu.video;
 
-        // Bộ đo nhịp: bắt đầu lại mỗi lần chạy tiếp, Pause thì giữ nguyên số để đọc.
         emu.refreshHz = getDisplay().getRefreshRate();
-        boolean playing = emu.game != null && emu.running && !emu.fast;
-        if (playing && !wasRunning) pacing.reset();
-        wasRunning = playing;
-        if (playing) {
-            synchronized (emu.screen) {
-                pacing.shown(emu.frameSeq, getDrawingTime(), emu.period());
-            }
-        }
-        if (emu.game == null || pacing.total == 0) text(c, "PSneo TAS · Beetle PSX", 540, 40, 36, DIM);
-        else text(c, String.format(Locale.ROOT, "%.0fHz · lệch %d/s · TB %.1f%% · lỗi tiếng %d",
-                getDisplay().getRefreshRate(), pacing.perSecond, pacing.percent(), emu.audioFaults), 470, 40, 30, DIM);
+        text(c, "PSneo TAS · Beetle PSX", 540, 40, 36, DIM);
         String status = "Chưa nạp game";
         if (emu.game != null) {
             status = emu.running ? "ĐANG CHẠY · " + emu.measured + " fps" : "PAUSE";
@@ -499,7 +522,9 @@ final class PadView extends View {
             float wide = (dst.width() - dst.height() * 4 / 3) / 2;
             dst.inset(Math.max(0, wide), 0);
             synchronized (emu.screen) {
-                c.drawBitmap(emu.screen, new Rect(0, 0, emu.videoW, emu.videoH), dst, bmp);
+                boolean filtered = emu.viewW > 0;
+                c.drawBitmap(filtered ? emu.view : emu.screen,
+                        new Rect(0, 0, filtered ? emu.viewW : emu.videoW, filtered ? emu.viewH : emu.videoH), dst, bmp);
             }
             if (scanlines) {
                 p.setStyle(Paint.Style.FILL);
@@ -560,6 +585,13 @@ final class PadView extends View {
         box(c, b.r, fill, hold ? 0xFFFFFFFF : on ? fill : LINE, 24);
         int color = off ? 0xFF5A6273 : on || b.key.equals("next") || b.key.equals("back") ? BG : TEXT;
 
+        if (b.key.equals("scan") && scanStart != 0) {
+            float part = Math.min(1f, (SystemClock.uptimeMillis() - scanStart) / (float) RESET_HOLD);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(RED);
+            c.drawRect(b.r.left + 8, b.r.bottom - 18, b.r.left + 8 + (b.r.width() - 16) * part, b.r.bottom - 6, p);
+            postInvalidateOnAnimation();
+        }
         if (b.key.equals("reset") && resetStart != 0) {
             float part = Math.min(1f, (SystemClock.uptimeMillis() - resetStart) / (float) RESET_HOLD);
             p.setStyle(Paint.Style.FILL);

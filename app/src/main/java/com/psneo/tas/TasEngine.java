@@ -150,7 +150,7 @@ final class TasEngine {
     static Pack.Shot readShot(DataInputStream in) throws IOException {
         if (in.readInt() != MAGIC) throw new IOException("Không phải save của bản này");
         int w = in.readInt(), h = in.readInt();
-        if (w <= 0 || h <= 0 || w > 1024 || h > 576) throw new IOException("Save hỏng");
+        if (w <= 0 || h <= 0 || w > 1408 || h > 1152) throw new IOException("Save hỏng");
         return new Pack.Shot(w, h, blob(in));
     }
 

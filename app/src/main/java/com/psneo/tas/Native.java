@@ -14,6 +14,8 @@ final class Native {
     static native byte[] save();
     static native boolean restore(byte[] state);
     static native void reset();
+    static native void setScale(int scale);
+    static native int filtered(Bitmap target, boolean deinterlace, boolean scale2x);
     static native java.nio.ByteBuffer ram();
     static native void setVideo(int[] argb, int w, int h);
 }
