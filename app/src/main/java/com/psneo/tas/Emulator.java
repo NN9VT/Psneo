@@ -44,6 +44,9 @@ final class Emulator extends Thread {
     volatile int videoW, videoH, measured, liveInput;
     volatile boolean running, sound = true;
     volatile boolean fast;
+    volatile int frameSeq, audioFaults; // cho bộ đo nhịp
+    private int underruns;
+    double fps() { return fps; }
     volatile int fastFactor; // 0 = nhanh hết mức
     volatile List<int[][]> cheats = List.of(); // các cheat đang bật
     private ByteBuffer ram;
@@ -53,7 +56,7 @@ final class Emulator extends Thread {
     private final Consumer<String> error;
     private final LinkedBlockingQueue<Runnable> queue = new LinkedBlockingQueue<>();
     private AudioTrack track;
-    private double fps = 60;
+    private volatile double fps = 60;
     private int rate = 44100;
 
     Emulator(File cacheDir, Consumer<String> error) {
@@ -89,6 +92,7 @@ final class Emulator extends Thread {
                     fps = Native.fps();
                     rate = Native.sampleRate();
                     openAudio();
+                    audioFaults = underruns = 0;
                     ram = Native.ram();
                     game = file.getName().replaceFirst("\\.[^.]+$", "");
                     running = true;
@@ -137,7 +141,11 @@ final class Emulator extends Thread {
 
     void togglePause() {
         post(() -> {
-            if (!running) engine.clearHistory();
+            if (!running) {
+                engine.clearHistory();
+                audioFaults = 0;
+                underruns = track.getUnderrunCount();
+            }
             else fast = false;
             running = !running;
         });
@@ -219,6 +227,7 @@ final class Emulator extends Thread {
         synchronized (screen) {
             int size = Native.video(screen);
             if (size != 0) { videoW = size >> 16; videoH = size & 0xFFFF; }
+            frameSeq++;
         }
         onChange.run();
     }
@@ -261,7 +270,13 @@ final class Emulator extends Thread {
                     continue;
                 }
                 short[] pcm = Native.audio();
-                if (sound && !fast) track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING);
+                if (sound && !fast) {
+                    // Đếm lỗi tiếng: bộ đệm đầy (mất mẫu) hoặc bị cạn.
+                    if (track.write(pcm, 0, pcm.length, AudioTrack.WRITE_NON_BLOCKING) < pcm.length) audioFaults++;
+                    int now = track.getUnderrunCount();
+                    if (now > underruns) audioFaults += now - underruns;
+                    underruns = now;
+                }
                 capture(pcm);
                 if (video.active == Video.Mode.NORMAL && videoW > 0) video.live(pixels(), videoW, videoH, pcm);
                 count++;

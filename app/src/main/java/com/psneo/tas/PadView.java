@@ -46,6 +46,8 @@ final class PadView extends View {
     private boolean longDone;
     private int tapPointer = -1; // chạm vào thư viện: nhấc tay không kéo thì mới tính là bấm
     private float tapX, tapY;
+    private final Pacing pacing = new Pacing();
+    private boolean wasRunning;
     private String heldGame; // game đang bị đè trong thư viện
     private long heldSince;
     private final Runnable deleteGame;
@@ -463,7 +465,18 @@ final class PadView extends View {
         TasEngine t = emu.engine;
         Video v = emu.video;
 
-        text(c, "PSneo TAS · Beetle PSX", 540, 40, 36, DIM);
+        // Bộ đo nhịp: bắt đầu lại mỗi lần chạy tiếp, Pause thì giữ nguyên số để đọc.
+        boolean playing = emu.game != null && emu.running && !emu.fast;
+        if (playing && !wasRunning) pacing.reset();
+        wasRunning = playing;
+        if (playing) {
+            synchronized (emu.screen) {
+                pacing.shown(emu.frameSeq, getDrawingTime(), 1000 / emu.fps());
+            }
+        }
+        if (emu.game == null || pacing.total == 0) text(c, "PSneo TAS · Beetle PSX", 540, 40, 36, DIM);
+        else text(c, String.format(Locale.ROOT, "%.0fHz · lệch %d/s · TB %.1f%% · lỗi tiếng %d",
+                getDisplay().getRefreshRate(), pacing.perSecond, pacing.percent(), emu.audioFaults), 470, 40, 30, DIM);
         String status = "Chưa nạp game";
         if (emu.game != null) {
             status = emu.running ? "ĐANG CHẠY · " + emu.measured + " fps" : "PAUSE";
